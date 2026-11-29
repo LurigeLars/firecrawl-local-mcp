@@ -1165,6 +1165,11 @@ mod tests {
         let app=Router::new()
             .route("/page",get(||async{axum::response::Html("<html><body><p>Native HTML fixture 42.</p></body></html>")}))
             .route("/tags",get(||async{axum::response::Html("<html><body><article><p>Included fixture 42</p><p class=\"ads\">Omit this ad</p></article><aside>Omit sidebar</aside></body></html>")}))
+            .route("/negotiated",get(|headers:HeaderMap|async move{
+                if headers["accept"].to_str().unwrap().contains("text/markdown"){
+                    ([("content-type","text/markdown")],"Negotiated fixture 42.").into_response()
+                }else{axum::response::Html("<html><body><p>Negotiated fixture 42.</p></body></html>").into_response()}
+            }))
             .route("/pdf",get(||async{([("content-type","application/pdf")],"%PDF-invalid-fixture")}))
             .route("/mislabelled",get(||async{([("content-type","text/html")],"%PDF-invalid-fixture")}))
             .route("/redirect",get(||async{axum::response::Redirect::temporary("/pdf")}))
@@ -1177,6 +1182,8 @@ mod tests {
         let opts=ScrapeOptions::default();
         let doc=engine.scrape(&format!("{base}/page"),&opts).await.unwrap();
         assert!(doc["markdown"].as_str().unwrap().contains("Native HTML fixture 42."));
+        let doc=engine.scrape(&format!("{base}/negotiated"),&opts).await.unwrap();
+        assert!(doc["markdown"].as_str().unwrap().contains("Negotiated fixture 42."));
         let filtered=engine.scrape(&format!("{base}/tags?fixture=1"),&ScrapeOptions{
             include_tags:vec!["article".into()],exclude_tags:vec![".ads".into()],
             ..Default::default()

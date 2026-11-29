@@ -51,7 +51,7 @@ diff --git a/apps/local/src/fetch.rs b/apps/local/src/fetch.rs
  #[derive(Clone)]
  pub struct Fetcher {
    client: Client,
-@@ -163,6 +169,14 @@
+@@ -163,16 +169,25 @@
  
  impl Fetcher {
    pub fn new(policy: NetworkPolicy, user_agent: Option<&str>) -> Result<Self, String> {
@@ -64,9 +64,13 @@ diff --git a/apps/local/src/fetch.rs b/apps/local/src/fetch.rs
 +
 +  fn new_with_redirects(policy: NetworkPolicy, user_agent: Option<&str>, follow_redirects: bool) -> Result<Self, String> {
      let mut default_headers = HeaderMap::new();
++    // HTML-only candidate: negotiating text/markdown gets pages refused as documents.
      default_headers.insert(
        ACCEPT,
-@@ -172,7 +186,7 @@
+       HeaderValue::from_static(
+-        "text/html,application/xhtml+xml,application/xml;q=0.9,text/markdown;q=0.9,*/*;q=0.8",
++        "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+       ),
      );
      default_headers.insert(ACCEPT_LANGUAGE, HeaderValue::from_static("en-US,en;q=0.9"));
  
@@ -75,7 +79,7 @@ diff --git a/apps/local/src/fetch.rs b/apps/local/src/fetch.rs
        if attempt.previous().len() >= MAX_REDIRECTS {
          return attempt.error(Blocked(format!("more than {MAX_REDIRECTS} redirects")));
        }
-@@ -180,9 +194,10 @@
+@@ -180,9 +195,10 @@
          Ok(()) => attempt.follow(),
          Err(e) => attempt.error(e),
        }
@@ -87,7 +91,7 @@ diff --git a/apps/local/src/fetch.rs b/apps/local/src/fetch.rs
        .user_agent(user_agent.unwrap_or(USER_AGENT))
        .default_headers(default_headers)
        .redirect(redirect_policy)
-@@ -214,7 +229,16 @@
+@@ -214,7 +230,16 @@
      }
    }
  
@@ -105,7 +109,7 @@ diff --git a/apps/local/src/fetch.rs b/apps/local/src/fetch.rs
      guard::check_url(url, self.policy).map_err(|e| FetchError::Blocked(e.0))?;
  
      let timeout = opts.timeout.unwrap_or(Duration::from_secs(30));
-@@ -238,16 +262,16 @@
+@@ -238,16 +263,16 @@
        .map(str::to_string);
  
      if let Some(len) = resp.content_length() {
@@ -125,7 +129,7 @@ diff --git a/apps/local/src/fetch.rs b/apps/local/src/fetch.rs
          return Err(FetchError::TooLarge);
        }
        buf.extend_from_slice(&chunk);
-@@ -298,6 +322,45 @@
+@@ -298,6 +323,45 @@
    use super::*;
  
    #[test]
