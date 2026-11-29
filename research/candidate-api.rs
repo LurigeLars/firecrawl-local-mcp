@@ -126,7 +126,7 @@ fn default_main()->bool{true}
 fn default_static_formats()->Vec<Value>{vec![json!("markdown")]}
 
 fn refusal(status: StatusCode, code: &str) -> Response {
-    error_response(status,code,"Request outside the supported research contract.")
+    error_response(status,code,format!("Request refused: {code} (HTTP {}).",status.as_u16()))
 }
 
 fn decode<T: for<'de> Deserialize<'de>>(headers: &HeaderMap,body:&Bytes) -> Result<T,Response> {
@@ -1245,6 +1245,8 @@ mod tests {
             "url":"https://127.0.0.1/","formats":["markdown"],"origin":"mcp-candidate-contract@3.40.0"
         })).send().await.unwrap();
         assert_eq!(denied.status(),StatusCode::FORBIDDEN);
+        let denied:Value=denied.json().await.unwrap();
+        assert_eq!(denied["error"],"Request refused: DESTINATION_DENIED (HTTP 403).");
         assert_eq!(c.post(format!("{base}/v2/scrape")).bearer_auth(TOKEN).json(&json!({"url":"https://example.org/","formats":[{"type":"query","prompt":"Value?","mode":"freeform"}]})).send().await.unwrap().status(),StatusCode::SERVICE_UNAVAILABLE);
         let result:Value=c.post(format!("{base}/research/render")).bearer_auth(TOKEN)
             .json(&json!({"url":search["data"]["web"][0]["url"],"onlyMainContent":false}))
