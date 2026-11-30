@@ -22,7 +22,7 @@ test('existing proxy preserves language, engine fallback, domain filtering and p
     const url = new URL(req.url, 'http://local');
     const p = Object.fromEntries(url.searchParams);
     calls.push(p);
-    const results = p.engines === 'google,startpage' ? [
+    const results = p.engines === 'google,google cse' ? [
       {url: 'https://www.eia.gov/a', title: 'A', content: 'first'},
       {url: 'https://eia.gov.example.org/b', title: 'off-domain'}
     ] : [
@@ -39,9 +39,9 @@ test('existing proxy preserves language, engine fallback, domain filtering and p
   await close(reservation);
   const child = spawn(process.execPath, [fileURLToPath(new URL('../searxng/lang-proxy.mjs', import.meta.url))], {
     stdio: ['ignore', 'pipe', 'pipe'],
+    // Default engines, so this also pins the routing that production uses.
     env: {...process.env, PORT: String(port), UPSTREAM: 'http://127.0.0.1:' + upstreamPort,
-      PRIMARY_ENGINES: 'google,startpage', PRIMARY_LANG: 'all',
-      FALLBACK_ENGINES: 'bing', FALLBACK_LANG: 'en-GB', MIN_RESULTS: '5',
+      PRIMARY_LANG: 'all', FALLBACK_LANG: 'all', MIN_RESULTS: '5',
       HTTP_PROXY: '', HTTPS_PROXY: '', ALL_PROXY: '', NO_PROXY: '127.0.0.1'}
   });
   let logs = '';
@@ -66,7 +66,7 @@ test('existing proxy preserves language, engine fallback, domain filtering and p
   assert.ok(ready, logs);
 
   for (const [language, primaryLang, fallbackLang] of [
-    ['en', 'all', 'en-GB'], ['sv-SE', 'sv-SE', 'sv-SE']
+    ['en', 'all', 'all'], ['sv-SE', 'sv-SE', 'sv-SE']
   ]) {
     const query = new URLSearchParams({q: 'oil & gas site:eia.gov', language,
       pageno: '2', format: 'json', safesearch: '2'});
@@ -77,8 +77,8 @@ test('existing proxy preserves language, engine fallback, domain filtering and p
       'https://www.eia.gov/a', 'https://eia.gov/c'
     ]);
     const [primary, fallback] = calls.slice(-2);
-    assert.equal(primary.engines, 'google,startpage');
-    assert.equal(fallback.engines, 'bing');
+    assert.equal(primary.engines, 'google,google cse');
+    assert.equal(fallback.engines, 'brave');
     assert.equal(primary.language, primaryLang);
     assert.equal(fallback.language, fallbackLang);
     for (const p of [primary, fallback]) {
