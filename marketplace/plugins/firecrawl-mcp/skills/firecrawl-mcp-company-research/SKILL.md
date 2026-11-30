@@ -26,7 +26,7 @@ Uses the tools and limits described in the `firecrawl-mcp` skill. Adapted from F
 ## B. List of companies from a directory
 
 1. Scrape the directory page. If it paginates with plain URLs (`?page=2`, `/page/3`), scrape each page directly; map can help discover them. Filters, infinite scroll, and click-to-load cannot be driven here - say so and use what is reachable.
-2. Extract rows into a table: name, website, category, location, short description, source URL. Use a JSON scrape with an array schema on each directory page (the local model does the extraction, so page text stays out of the chat); read one page yourself to spot-check. The local model sees only about the first 20,000 characters of a page, so for long directory pages use the site's paginated URLs or read the page yourself.
+2. Extract rows into a table: name, website, category, location, short description, source URL. Use a JSON scrape with an array schema on each directory page (the local model does the extraction, so page text stays out of the chat); read one page yourself to spot-check. Pages over about 60,000 characters (about 20,000 when the local model answers) are refused, so for long directory pages use the site's paginated URLs or read the page yourself.
 3. Dedupe by website domain. Optionally enrich the top entries by scraping their homepages.
 
 Output a markdown table (or CSV/JSON if asked) plus counts: pages scraped, rows found, rows after dedupe.

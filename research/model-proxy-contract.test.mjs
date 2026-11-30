@@ -65,7 +65,9 @@ test('strict request accepts exact bounded text and rejects implicit tools or tr
   assert.equal(validStrictRequest(request),true);
   assert.equal(fitsContext(request,1),false);
   const oversized=structuredClone(request);
-  oversized.input[0].content[0].text='x'.repeat(16001);
+  oversized.input[0].content[0].text='x'.repeat(59_000);
+  assert.equal(validStrictRequest(oversized),true);
+  oversized.input[0].content[0].text='x'.repeat(60_001);
   assert.equal(validStrictRequest(oversized),false);
   for(const patch of [
     {stream:true},{tools:[{}]},{model:''},{max_output_tokens:2049},{backend:'http://localhost'},
