@@ -21,7 +21,7 @@ const MAX_CHARS = MAX_INPUT_TOKENS * CHARS_PER_TOKEN;
 const MARKER = '\n\n[... content truncated to fit the local model context ...]';
 export const STRICT_CONTRACT = 'strict-v1';
 const CONTRACT_HEADER = 'x-firecrawl-model-contract';
-const STRICT_BODY_LIMIT = 64 * 1024;
+const STRICT_BODY_LIMIT = 128 * 1024;
 
 export const GEMINI_SECRET_PATH = '/run/firecrawl-secrets/gemini_api_key';
 const GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/openai';
@@ -101,7 +101,7 @@ export function validStrictRequest(body) {
         Object.keys(body.text).some(k=>k!=='format') ||
         Object.keys(format).some(k=>!['type','name','schema'].includes(k))) return false;
   }
-  return fitsContext(body,16000);
+  return fitsContext(body,60_000);
 }
 
 export function trim(body, maxChars = MAX_CHARS) {

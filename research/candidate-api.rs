@@ -267,7 +267,7 @@ async fn add_model_result(data:&mut Value,mode:model::Mode,prompt:Option<String>
     let direct=matches!(mode,model::Mode::DirectQuote);
     let structured=matches!(mode,model::Mode::Json);
     let result=model::extract_at(endpoint,model::Request{mode,markdown,prompt,schema},
-        model_name,budget).await.map_err(|_|StatusCode::BAD_GATEWAY)?;
+        model_name,budget).await.map_err(|e|if e==model::TOO_LARGE{StatusCode::PAYLOAD_TOO_LARGE}else{StatusCode::BAD_GATEWAY})?;
     data[key]=if structured{
         if result["research"]["schema_validated"]!=true{return Err(StatusCode::BAD_GATEWAY);}
         result.get("candidate").ok_or(StatusCode::BAD_GATEWAY)?.clone()
@@ -1153,6 +1153,9 @@ mod tests {
         let mut data=json!({"markdown":"Header\nStock 421.5","metadata":{"url":"https://example.org/"}});
         add_model_result(&mut data,mode,prompt,schema,&format!("{base}/v1/responses"),"fixture",Duration::from_secs(3)).await.unwrap();
         assert_eq!(data["answer"],"Stock 421.5");
+        let mut long=json!({"markdown":"x".repeat(60_000)});
+        assert_eq!(add_model_result(&mut long,model::Mode::Summary,None,None,&format!("{base}/v1/responses"),"fixture",Duration::from_secs(3)).await,
+            Err(StatusCode::PAYLOAD_TOO_LARGE));
         assert_eq!(data["researchModel"]["quote_spans_verified"],true);
         assert!(data.get("markdown").is_none());
         assert!(data["warning"].is_string());
