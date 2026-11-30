@@ -347,19 +347,18 @@ reachable on the internal Docker network. `SEARXNG_SECRET` is DPAPI-protected on
 client), JSON output on.
 
 Why: without it Firecrawl searched DuckDuckGo directly, which answers this home IP with CAPTCHAs, so searches often came
-back empty (for example "Spotify Premium Family pris Sverige"). Engines in use: Google, Startpage and Bing (see routing
+back empty (for example "Spotify Premium Family pris Sverige"). Engines in use: Google, Google CSE and Brave (see routing
 below); Mojeek (JavaScript challenge), DuckDuckGo (CAPTCHA) and Yahoo (parsing errors) are off. SearXNG suspends an
 engine for a while when it gets blocked (Google: CAPTCHA, suspended for an hour), which is why there is a fallback. Verified 2026-09-16: two bursts of 15 searches,
 30/30 with results, average ~1 s. Firecrawl still falls back to DuckDuckGo when SearXNG returns nothing, but a SearXNG
 error makes the search return empty, so check `docker logs firecrawl-searxng-1` if searches stop working.
 Search routing and relevance: `searxng/lang-proxy.mjs` (service `searxng-proxy`, `SEARXNG_ENDPOINT=http://searxng-proxy:8081`)
-sits in front of SearXNG. Firecrawl sends one language (default `en`) for all engines, but tests 2026-09-16 (7 mixed
-Swedish/English queries per engine and language) showed the engines need different ones: Google and Startpage are on
-topic with `all` and return UK junk with `en-GB`; Bing returns unrelated pages with `en`, is mostly on topic with
-`en-GB`, and matches only part of the query with `all`/`sv-SE`. So the proxy asks Google + Startpage with `all` first
-and adds Bing with `en-GB` only when that gives fewer than 5 hits (env `PRIMARY_ENGINES`, `PRIMARY_LANG`,
-`FALLBACK_ENGINES`, `FALLBACK_LANG`, `MIN_RESULTS`). A language other than `en`/`en-US` is passed through unchanged.
-Afterwards 8/8 mixed queries through Firecrawl were on topic, and the fallback was checked with the primary engines failing.
+sits in front of SearXNG. It asks Google + Google CSE with language `all` first and adds Brave only when that gives
+fewer than 5 hits (env `PRIMARY_ENGINES`, `PRIMARY_LANG`, `FALLBACK_ENGINES`, `FALLBACK_LANG`, `MIN_RESULTS`). A
+language other than `en`/`en-US` is passed through unchanged. Tested 2026-11-30: Google CSE was on topic for 7/7 mixed
+Swedish/English queries, Google answered 403, Brave was on topic but rate-limited after one search, and Bing was mostly
+off topic. Startpage is inactive in SearXNG because it requires a captcha, and SearXNG ignores unknown engine names
+silently: check `/config` after a SearXNG update. Google CSE is an unofficial interface and can stop working.
 The proxy also handles `site:` filters: Firecrawl turns `includeDomains`/`excludeDomains` into `site:x`/`-site:x`, and
 the engines ignore the `site:` operator via SearXNG and return unrelated pages (a ChatGPT query `site:elgiganten.se Acer laptop`
 + `includeDomains` returned only dictionary pages). The proxy replaces `site:x` with the plain word `x`, drops

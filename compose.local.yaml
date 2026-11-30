@@ -473,7 +473,7 @@ services:
       - no-new-privileges:true
     restart: unless-stopped
 
-  # Routes Firecrawl searches: Google+Startpage (language all) first, Bing (en-GB) as fallback; handles site: filters.
+  # Routes Firecrawl searches: Google+Google CSE first, Brave as fallback; handles site: filters.
   searxng-proxy:
     image: firecrawl-searxng-proxy:local
     build:

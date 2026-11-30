@@ -29,14 +29,15 @@ outgoing:
 
 # Spread web searches over several engines so one rate-limited engine does not empty the results.
 # Tested 2026-09-16 from this home IP: Google (CAPTCHA, SearXNG suspends it for an hour), Mojeek (JavaScript
-# challenge page, 0 results), DuckDuckGo and Qwant (CAPTCHA) and Brave (rate limit) are unreliable. Bing and
-# Startpage (Google results via a proxy) answered 10/10. Firecrawl still falls back to DuckDuckGo on zero results.
+# challenge page, 0 results), DuckDuckGo and Qwant (CAPTCHA) and Brave (rate limit) are unreliable. Retested
+# 2026-11-30: Google CSE on topic 7/7, Google 403, Bing mostly off topic, Startpage inactive upstream (captcha).
+# Firecrawl still falls back to DuckDuckGo on zero results.
 engines:
   - name: google
     disabled: false
-  - name: bing
+  - name: google cse
     disabled: false
-  - name: startpage
+  - name: brave
     disabled: false
   - name: mojeek         # JavaScript challenge for this IP
     disabled: true
