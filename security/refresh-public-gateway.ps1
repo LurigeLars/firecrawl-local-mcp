@@ -118,5 +118,6 @@ function Invoke-FirecrawlPublicGatewayRefresh {
         Start-Sleep -Seconds 3
     }
     if (-not $SmokePassed) { throw 'Public gateway Access/OAuth self-test failed.' }
-    "PUBLIC_GATEWAY_REFRESH_OK image=$CandidateId rollback=$Rollback cloudflare_access_selftest=pass unrelated_container_ids_unchanged=true"
+    $Retention = Release-FirecrawlRollbackImage -RollbackTag $Rollback -RollbackId $OldId
+    "PUBLIC_GATEWAY_REFRESH_OK image=$CandidateId rollback=$Retention cloudflare_access_selftest=pass unrelated_container_ids_unchanged=true"
 }
