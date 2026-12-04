@@ -8,6 +8,7 @@ $OldManifest = 'sha256:' + ('c' * 64)
 $CandidateManifest = 'sha256:' + ('d' * 64)
 $script:Running = $Old
 $script:Busy = $false
+$script:Present = $true
 $script:Tag = ''
 $script:UpCount = 0
 $script:FailNextUp = $false
@@ -28,15 +29,23 @@ function docker {
         } | ConvertTo-Json -Depth 8 -Compress)
     }
     if ($args[0] -eq 'inspect' -and $args[2] -eq '{{.Image}}') { return $script:Running }
+    if ($args[0] -eq 'image' -and $args[1] -eq 'ls') {
+        if ($script:Present) { return @($Old, $Candidate) }
+        return $Candidate
+    }
     if ($args[0] -eq 'image' -and $args[1] -eq 'inspect') {
         if ($args -contains '--platform') {
-            if ($args[-1] -eq $Old) { return $OldManifest }
+            if ($args[-1] -eq $Old) {
+                if (-not $script:Present) { $global:LASTEXITCODE=1; return }
+                return $OldManifest
+            }
             if ($args[-1] -eq $Candidate) { return $CandidateManifest }
         }
         if ($args[-1] -eq 'influencerresearch-camofox:latest') { return $Candidate }
         if ($args[-1] -eq $script:Tag) { return $Old }
     }
     if ($args[0] -eq 'tag' -and $args[1] -eq $Old -and $args[2] -like 'influencerresearch-camofox:rollback-*') {
+        if (-not $script:Present) { $global:LASTEXITCODE=1; return }
         $script:Tag = $args[2]; return
     }
     if ($args[0] -eq 'exec') {
@@ -66,9 +75,9 @@ function docker {
     }
     throw "Unexpected Docker command: $($args[0])"
 }
-function Assert-Refused([string]$Digest, [string]$Expected) {
+function Assert-Refused([string]$Digest, [string]$Expected, [switch]$AllowMissingRollback) {
     $Rejected = $false
-    try { Invoke-FirecrawlCamofoxRefresh -ComposeArguments @('compose','-f','fixture.yaml') -ReviewedDigest $Digest | Out-Null }
+    try { Invoke-FirecrawlCamofoxRefresh -ComposeArguments @('compose','-f','fixture.yaml') -ReviewedDigest $Digest -AllowMissingRollback:$AllowMissingRollback | Out-Null }
     catch {
         if ($_.Exception.Message -notlike $Expected) { throw }
         $Rejected=$true
@@ -108,4 +117,32 @@ try {
     $env:LOCALAPPDATA = $OriginalLocalAppData
     Remove-Item -LiteralPath $Temp -Recurse -Force
 }
+# Missing exact baseline: automated/default path remains fail-closed.
+$script:Present = $false
+$script:Running = $Old
+$script:Tag = ''
+$script:UpCount = 0
+$script:RollbackCount = 0
+Assert-Refused $Candidate '*platform manifest mismatch*'
+Assert-Refused ('sha256:' + ('e' * 64)) '*not the current local tag*' -AllowMissingRollback
+$script:Busy = $true
+Assert-Refused $Candidate '*busy or unhealthy*' -AllowMissingRollback
+$script:Busy = $false
+$Result = Invoke-FirecrawlCamofoxRefresh -ComposeArguments @('compose','-f','fixture.yaml') -ReviewedDigest $Candidate -AllowMissingRollback
+if ($script:UpCount -ne 1 -or $script:Running -cne $Candidate -or $script:Tag -or
+    $script:RollbackCount -ne 0 -or ($Result -join ' ') -notmatch 'CAMOFOX_RESEARCH_REFRESH_OK.*rollback=unavailable') {
+    throw 'Explicit missing-baseline recovery fixture failed.'
+}
+$script:Running = $Old
+$script:FailNextUp = $true
+$Rejected = $false
+try { Invoke-FirecrawlCamofoxRefresh -ComposeArguments @('compose','-f','fixture.yaml') -ReviewedDigest $Candidate -AllowMissingRollback | Out-Null }
+catch {
+    if ($_.Exception.Message -notlike '*previous image unavailable*recover via a reviewed source revision*') { throw }
+    $Rejected=$true
+}
+if (-not $Rejected -or $script:RollbackCount -ne 0 -or $LASTEXITCODE -ne 1) { throw 'Missing-baseline failure must not attempt a fictitious rollback.' }
+# The mocked failed Compose command is intentional and was asserted above.
+# GitHub Actions otherwise propagates the mock's LASTEXITCODE as a test failure.
+$global:LASTEXITCODE = 0
 Write-Output 'CAMOFOX_RESEARCH_REFRESH_FIXTURE_OK'

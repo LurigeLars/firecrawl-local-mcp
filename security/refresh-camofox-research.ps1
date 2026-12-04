@@ -64,7 +64,8 @@ function Wait-FirecrawlCamofoxReady {
 function Invoke-FirecrawlCamofoxRefresh {
     param(
         [Parameter(Mandatory)][string[]]$ComposeArguments,
-        [Parameter(Mandatory)][string]$ReviewedDigest
+        [Parameter(Mandatory)][string]$ReviewedDigest,
+        [switch]$AllowMissingRollback
     )
     if ($ReviewedDigest -cnotmatch '^sha256:[0-9a-f]{64}$') { throw 'Supply the exact independently reviewed Camofox image digest.' }
     $Services = @('camofox-research','camofox-research-proxy')
@@ -80,16 +81,22 @@ function Invoke-FirecrawlCamofoxRefresh {
     }
     $Old = [string]$Before[$Services[0]].Image
     if ($Before[$Services[1]].Image -cne $Old) { throw 'Research sidecars use different baseline images; no promotion attempted.' }
-    foreach ($Service in $Services) { Assert-FirecrawlCamofoxImage -State $Before[$Service] -ImageId $Old }
+    if ($Old -ceq $Candidate -or -not $AllowMissingRollback) {
+        foreach ($Service in $Services) { Assert-FirecrawlCamofoxImage -State $Before[$Service] -ImageId $Old }
+    }
     if ($Old -ceq $Candidate) { Write-Output 'CAMOFOX_RESEARCH_ALREADY_CURRENT'; return }
-    # Keep an exact rollback image without mutating the shared IR image tag.
-    $Rollback = Save-FirecrawlRollbackImage -Container 'firecrawl-camofox-research-1' -BaselineId $Old -Repository 'influencerresearch-camofox'
+    # Prefer the exact rollback image. An explicit local operator may recover
+    # these disposable sidecars when Docker no longer retains the old image.
+    $Rollback = Save-FirecrawlRollbackImage -Container 'firecrawl-camofox-research-1' -BaselineId $Old -Repository 'influencerresearch-camofox' -AllowMissing:$AllowMissingRollback
+    if ($AllowMissingRollback -and $Rollback -cne 'unavailable') {
+        foreach ($Service in $Services) { Assert-FirecrawlCamofoxImage -State $Before[$Service] -ImageId $Old }
+    }
     $UnrelatedBefore = @(& docker ps -a --filter 'label=com.docker.compose.project=firecrawl' --format '{{.Names}}|{{.ID}}' --no-trunc)
     if ($LASTEXITCODE -ne 0 -or $UnrelatedBefore.Count -lt 3) { throw 'Cannot snapshot Firecrawl container identities.' }
     $UnrelatedBefore = @($UnrelatedBefore | Where-Object { $_ -notmatch '^firecrawl-camofox-research(-proxy)?-1\|' } | Sort-Object)
     foreach ($Service in $Services) {
         $Current = Get-FirecrawlCamofoxState -Service $Service
-        if ($Current.Id -cne $Before[$Service].Id -or -not (Test-FirecrawlCamofoxReady -Service $Service -RequireIdle)) {
+        if ($Current.Id -cne $Before[$Service].Id -or $Current.Image -cne $Old -or -not (Test-FirecrawlCamofoxReady -Service $Service -RequireIdle)) {
             throw 'Camofox changed or became busy during preflight.'
         }
     }
@@ -112,6 +119,9 @@ function Invoke-FirecrawlCamofoxRefresh {
             throw 'Unrelated Firecrawl container identities changed.'
         }
     } catch {
+        if ($Rollback -ceq 'unavailable') {
+            throw 'Camofox promotion failed; previous image unavailable; recover via a reviewed source revision. Shared IR tag unchanged.'
+        }
         # Do not retag IR's current image. An explicit local override retains the
         # baseline for only the research pair; a later successful refresh
         # restores the normal Compose image reference.

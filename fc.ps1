@@ -1,6 +1,9 @@
 # Manage the local Firecrawl stack.  Usage: .\fc.ps1 up | redeploy | build-mcp | redeploy-mcp | sync-upstream | down | status | logs | test | url | recover | repair-postgres-auth | import-gemini
 # The public ChatGPT gateway (compose.public.yaml) is included when public/gateway.env exists; the shared tunnel is managed separately.
-param([ValidateSet('refresh-redis', 'refresh-rabbitmq', 'refresh-searxng', 'refresh-search-proxy', 'refresh-gateway', 'refresh-playwright-router', 'refresh-llm-proxy', 'refresh-camofox-research', 'migrate-nuq-postgres', 'up', 'redeploy', 'build-mcp', 'redeploy-mcp', 'stage-api', 'deploy-api', 'maintain-stateless', 'stage-playwright', 'stage-browser', 'stage-proxy', 'deploy-playwright', 'deploy-browser', 'deploy-proxy', 'sync-upstream', 'down', 'status', 'logs', 'test', 'url', 'recover', 'repair-postgres-auth', 'import-gemini', 'rust-promote', 'rust-rollback', 'rust-deploy-document', 'rust-deploy-api')][string]$Action = 'status', [string]$Service = '', [string]$AcceptedRevision = '', [string]$ApiDigest = '', [string]$DocumentDigest = '', [string]$McpDigest = '', [string]$CamofoxDigest = '')
+param([ValidateSet('refresh-redis', 'refresh-rabbitmq', 'refresh-searxng', 'refresh-search-proxy', 'refresh-gateway', 'refresh-playwright-router', 'refresh-llm-proxy', 'refresh-camofox-research', 'migrate-nuq-postgres', 'up', 'redeploy', 'build-mcp', 'redeploy-mcp', 'stage-api', 'deploy-api', 'maintain-stateless', 'stage-playwright', 'stage-browser', 'stage-proxy', 'deploy-playwright', 'deploy-browser', 'deploy-proxy', 'sync-upstream', 'down', 'status', 'logs', 'test', 'url', 'recover', 'repair-postgres-auth', 'import-gemini', 'rust-promote', 'rust-rollback', 'rust-deploy-document', 'rust-deploy-api')][string]$Action = 'status', [string]$Service = '', [string]$AcceptedRevision = '', [string]$ApiDigest = '', [string]$DocumentDigest = '', [string]$McpDigest = '', [string]$CamofoxDigest = '', [switch]$AllowMissingCamofoxRollback)
+
+# Explicit local-operator recovery only; remote reviewed maintenance never passes this switch.
+if ($AllowMissingCamofoxRollback -and $Action -cne 'refresh-camofox-research') { throw 'AllowMissingCamofoxRollback is only valid for refresh-camofox-research.' }
 
 $root = $PSScriptRoot
 # Stamped into image labels (compose x-image-revision) so Docker-MCP's audit can spot stale images.
@@ -750,7 +753,7 @@ switch ($Action) {
         Assert-UpstreamFirecrawlPin
         if (-not $PublicProxyConfigured) { throw 'Camofox public proxy profile is not enabled.' }
         if (-not $env:SOURCE_REVISION -or $env:SOURCE_REVISION -cnotmatch '^[0-9a-f]{40}$') { throw 'A clean Firecrawl checkout is required.' }
-        Invoke-FirecrawlCamofoxRefresh -ComposeArguments $compose -ReviewedDigest $CamofoxDigest
+        Invoke-FirecrawlCamofoxRefresh -ComposeArguments $compose -ReviewedDigest $CamofoxDigest -AllowMissingRollback:$AllowMissingCamofoxRollback
     }
     'refresh-playwright-router' {
         Assert-UpstreamFirecrawlPin
