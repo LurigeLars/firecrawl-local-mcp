@@ -67,3 +67,48 @@ function Assert-FirecrawlRollbackImage {
         throw 'Retained rollback image changed or disappeared; deployment aborted.'
     }
 }
+
+# Release only the exact transaction's rollback tag after successful readiness
+# checks. No global pruning, force removal, volumes or migration backups.
+# If another running/stopped container uses it, or inventory is uncertain,
+# retain it and report that fact without undoing a healthy deployment.
+function Release-FirecrawlRollbackImage {
+    param(
+        [Parameter(Mandatory)][string]$RollbackTag,
+        [Parameter(Mandatory)][string]$RollbackId
+    )
+    if ($RollbackTag -ceq 'unavailable') { return 'unavailable' }
+    $PreviousExit = $global:LASTEXITCODE
+    $PSNativeCommandUseErrorActionPreference = $false
+    try {
+        if ($RollbackId -cnotmatch '^sha256:[a-f0-9]{64}$' -or
+            ($RollbackTag -cnotmatch '^[a-z0-9][a-z0-9./_-]*:rollback-[a-f0-9]{12}$' -and
+             $RollbackTag -cnotin @('firecrawl-rust-api:staged-rollback','firecrawl-rust-document:staged-rollback')) -or
+            ($RollbackTag -cmatch ':rollback-' -and -not $RollbackTag.EndsWith($RollbackId.Substring(7,12)))) {
+            Write-Warning 'Unexpected rollback tag; retained for local review.'
+            return 'retained'
+        }
+        $Actual = [string](& docker image inspect --format '{{.Id}}' $RollbackTag 2>$null)
+        if ($LASTEXITCODE -ne 0 -or $Actual -cne $RollbackId) {
+            Write-Warning 'Rollback tag identity unavailable or changed; no image removed.'
+            return 'retained'
+        }
+        $Users = @(& docker ps -a --filter "ancestor=$RollbackId" --format '{{.ID}}' 2>$null)
+        if ($LASTEXITCODE -ne 0 -or @($Users | Where-Object { $_ }).Count -gt 0) {
+            Write-Warning 'Rollback image is referenced by a container or usage is unverified; retained.'
+            return 'retained'
+        }
+        # The non-forced, exact-tag operation also lets Docker reject races.
+        & docker image rm --no-prune $RollbackTag 2>$null | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            Write-Warning 'Rollback image could not be released; retained for local review.'
+            return 'retained'
+        }
+        return 'released'
+    } catch {
+        Write-Warning 'Rollback cleanup could not be verified; healthy deployment retained.'
+        return 'retained'
+    } finally {
+        $global:LASTEXITCODE = $PreviousExit
+    }
+}
