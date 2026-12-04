@@ -331,6 +331,8 @@ function Invoke-RustRuntimeUpdate([string[]]$ComposeArguments,[string]$ProjectRo
     } finally {
         if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Force }
     }
+    $Retention = Release-FirecrawlRollbackImage -RollbackTag "${repository}:staged-rollback" -RollbackId $baseline.image
+    Write-Output "RUST_TEMPORARY_ROLLBACK_RETENTION=$Retention"
     if ($isApi) { 'RUST_API_ONLY_UPDATE_VERIFIED' } else { 'RUST_PDF_ONLY_UPDATE_VERIFIED' }
 }
 
