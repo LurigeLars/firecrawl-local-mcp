@@ -245,6 +245,7 @@ try {
     $Fn=$Ast.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Release-RustStagingAlias'},$true)
     if (-not $Fn) { throw 'Missing staging cleanup function.' }
     . ([scriptblock]::Create($Fn.Extent.Text))
+$global:LASTEXITCODE=0
     $script:TestImage='sha256:'+('a'*64)
     $script:AliasImage=$script:TestImage
     $script:RefUsers=''
