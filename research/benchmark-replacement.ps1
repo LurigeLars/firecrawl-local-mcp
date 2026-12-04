@@ -120,6 +120,11 @@ if ($LASTEXITCODE -ne 0 -or $dirty.Count -ne 0) { throw 'Use a clean reviewed ch
 $config = (Invoke-Docker -Arguments ($compose + @('config','--format','json'))) -join "`n" | ConvertFrom-Json
 foreach ($service in $config.services.PSObject.Properties) {
     if ($service.Value.ports -or $service.Value.container_name) { throw 'Research project must not publish host ports or fixed container names.' }
+    # Only the unique project may own built images; shared pinned pulls are not removed.
+    if ($service.Value.build -and $service.Value.image -and
+        $service.Value.image -cnotin @("$project-$($service.Name)", "$project-$($service.Name):latest")) {
+        throw 'Benchmark build must not use a shared or custom image tag.'
+    }
 }
 foreach ($network in $config.networks.PSObject.Properties) {
     if ($network.Value.external -or $network.Value.name -notlike "$project*") { throw 'Unexpected research network.' }
@@ -188,7 +193,9 @@ try {
     } | ConvertTo-Json -Depth 12
 } finally {
     if ($attempted -and $project -match '^fc-rust-bench-[0-9a-f]{12}$') {
-        & docker @compose down --volumes --timeout 10
+        # The unique disposable project has no shared custom build tags.
+        # Remove its generated images too; pinned base/pull images stay local.
+        & docker @compose down --volumes --timeout 10 --rmi local
         if ($LASTEXITCODE -ne 0) { Write-Warning "Disposable project cleanup failed: $project" }
     }
     [Environment]::SetEnvironmentVariable('RESEARCH_CI_FIXTURE',$oldFixtureMode,'Process')
