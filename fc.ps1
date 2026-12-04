@@ -758,24 +758,24 @@ switch ($Action) {
     'refresh-playwright-router' {
         Assert-UpstreamFirecrawlPin
         if (-not $PublicProxyConfigured) { throw 'Playwright proxy profile is not enabled.' }
-        Invoke-FirecrawlNodeRuntimeRefresh -Service 'playwright-router' -ComposeArguments $compose -ProjectRoot $root
+        Invoke-FirecrawlNodeRuntimeRefresh -Service 'playwright-router' -ComposeArguments $compose -ProjectRoot $root -RustMode:$RustMode
     }
     'refresh-llm-proxy' {
         Assert-UpstreamFirecrawlPin
-        Invoke-FirecrawlNodeRuntimeRefresh -Service 'llm-proxy' -ComposeArguments $compose -ProjectRoot $root
+        Invoke-FirecrawlNodeRuntimeRefresh -Service 'llm-proxy' -ComposeArguments $compose -ProjectRoot $root -RustMode:$RustMode
     }
     'refresh-gateway' {
         if (-not $public) { throw 'Public Firecrawl gateway is not configured.' }
         Assert-UpstreamFirecrawlPin
-        Invoke-FirecrawlPublicGatewayRefresh -ComposeArguments $compose -ProjectRoot $root
+        Invoke-FirecrawlPublicGatewayRefresh -ComposeArguments $compose -ProjectRoot $root -RustMode:$RustMode
     }
     'refresh-search-proxy' {
         Assert-UpstreamFirecrawlPin
-        Invoke-FirecrawlNodeHelperRefresh -Service 'searxng-proxy' -ComposeArguments $compose -ProjectRoot $root
+        Invoke-FirecrawlNodeHelperRefresh -Service 'searxng-proxy' -ComposeArguments $compose -ProjectRoot $root -RustMode:$RustMode
     }
     'refresh-searxng' {
         Assert-UpstreamFirecrawlPin
-        Invoke-FirecrawlSearchBackendRefresh -ComposeArguments $compose
+        Invoke-FirecrawlSearchBackendRefresh -ComposeArguments $compose -RustMode:$RustMode
     }
     'refresh-redis' {
         Assert-UpstreamFirecrawlPin
