@@ -181,6 +181,13 @@ try {
             $script:events.Add("release:$RollbackTag")
             return 'released'
         }
+        function Release-RustStagingAlias {
+            param([string]$Repository,[string]$Image)
+            if ($Repository -cne $repository -or $Image -cne $newImage) { throw 'Incorrect staging release scope.' }
+            $service=if ($Repository -ceq 'firecrawl-rust-api') { 'api' } else { 'pdf-ocr' }
+            if ((Get-RustRollbackJournal).candidate[$service] -cne $newImage) { throw 'Staging released before journal commit.' }
+            $script:events.Add("unstage:$Repository")
+        }
         function Restart-RustRuntimeService {
             param($ComposeArguments,$ProjectRoot,$Service,$Repository,[string]$Image)
             $script:events.Add("restart:$Image")
@@ -201,7 +208,7 @@ try {
         $failHealth=$false
         $receipt=Invoke-RustRuntimeUpdate -ComposeArguments @('compose') -ProjectRoot synthetic -Service pdf-ocr -Revision $journal.revision -Digest $newImage
         if ($receipt -cne 'RUST_PDF_ONLY_UPDATE_VERIFIED' -or (Get-RustRollbackJournal).candidate['pdf-ocr'] -cne $newImage -or
-            ($script:events -join ',') -cne "compose,network,scout,top,tag:firecrawl-rust-document:staged-rollback,restart:$newImage,release:firecrawl-rust-document:staged-rollback") {
+            ($script:events -join ',') -cne "compose,network,scout,top,tag:firecrawl-rust-document:staged-rollback,restart:$newImage,release:firecrawl-rust-document:staged-rollback,unstage:firecrawl-rust-document") {
             throw 'PDF update verification or journal commit failed.'
         }
         'RUST_DOCUMENT_UPDATE_FIXTURE_PASS'
@@ -225,9 +232,41 @@ try {
         $script:jobs=0
         $receipt=Invoke-RustRuntimeUpdate -ComposeArguments @('compose') -ProjectRoot synthetic -Service api -Revision $journal.revision -Digest $newImage
         if ($receipt -cne 'RUST_API_ONLY_UPDATE_VERIFIED' -or (Get-RustRollbackJournal).candidate.api -cne $newImage -or
-            ($script:events -join ',') -cne "compose,scout,tag:firecrawl-rust-api:staged-rollback,stop:api,rust-queue-count,restart:$newImage,release:firecrawl-rust-api:staged-rollback") {
+            ($script:events -join ',') -cne "compose,scout,tag:firecrawl-rust-api:staged-rollback,stop:api,rust-queue-count,restart:$newImage,release:firecrawl-rust-api:staged-rollback,unstage:firecrawl-rust-api") {
             throw 'API update verification or journal commit failed.'
         }
         'RUST_API_UPDATE_FIXTURE_PASS'
     }
 } finally { Remove-Item -LiteralPath $root -Recurse -Force }
+
+& {
+    $Source=Join-Path (Split-Path $PSScriptRoot -Parent) 'research/rust-transition.ps1'
+    $Ast=[System.Management.Automation.Language.Parser]::ParseFile($Source,[ref]$null,[ref]$null)
+    $Fn=$Ast.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Release-RustStagingAlias'},$true)
+    if (-not $Fn) { throw 'Missing staging cleanup function.' }
+    . ([scriptblock]::Create($Fn.Extent.Text))
+    $script:TestImage='sha256:'+('a'*64)
+    $script:AliasImage=$script:TestImage
+    $script:RefUsers=''
+    $script:Removed=0
+    function Get-TransitionImageId([string]$Tag) {
+        if ($Tag -ceq 'firecrawl-rust-document:local') { return $script:TestImage }
+        if ($Tag -ceq 'firecrawl-rust-document:staged') { return $script:AliasImage }
+        throw 'Unexpected alias'
+    }
+    function Invoke-McpDocker {
+        param([string[]]$Arguments)
+        if ($Arguments[0] -ceq 'ps') { return $script:RefUsers }
+        if (($Arguments -join ' ') -cne 'image rm --no-prune firecrawl-rust-document:staged') { throw 'Unsafe alias removal.' }
+        $script:Removed++
+    }
+    $script:AliasImage='sha256:'+('b'*64)
+    Release-RustStagingAlias firecrawl-rust-document $script:TestImage
+    $script:AliasImage=$script:TestImage
+    $script:RefUsers='firecrawl-rust-document:staged'
+    Release-RustStagingAlias firecrawl-rust-document $script:TestImage
+    if ($script:Removed -ne 0) { throw 'Changed or referenced alias removed.' }
+    $script:RefUsers='firecrawl-rust-document:local'
+    Release-RustStagingAlias firecrawl-rust-document $script:TestImage
+    if ($script:Removed -ne 1) { throw 'Promoted staging alias not released.' }
+}
