@@ -168,6 +168,16 @@ function Restore-LegacyTransition([string[]]$LegacyCompose,[string]$ProjectRoot,
     $active=(Get-Content -LiteralPath (Get-TransitionPath 'rust-transition.lock') -Raw).Trim() -ceq 'rust-active-v1'
     if ($null -eq $gatewayBefore) { throw 'Gateway identity unavailable; rollback refused.' }
     if (-not $active -and ($gatewayBefore.id -cne $legacy.gateway.id -or $gatewayBefore.image -cne $legacy.gateway.image)) { throw 'Original gateway changed during promotion.' }
+    # A completed migration may have retired legacy containers and images.
+    # Refuse before stopping any live service if immediate rollback no longer exists.
+    foreach ($service in @('redis','rabbitmq','nuq-postgres')) {
+        $previous=Get-TransitionService $service
+        if ($null -eq $previous -or $previous.id -cne $legacy[$service].id -or $previous.image -cne $legacy[$service].image) { throw 'Legacy rollback unavailable; recover from reviewed source and retained data if available.' }
+    }
+    foreach ($service in @('api','mcp')) {
+        $tag="firecrawl-$($service):rust-transition-backup"
+        if ((Get-TransitionImageId $tag) -cne $legacy[$service].image) { throw 'Legacy rollback image unavailable; current runtime untouched.' }
+    }
     # Gateway is shared, and reviewed maintenance may have replaced it
     # after promotion. Retain the exact instance observed at rollback.
     Stop-TransitionService gateway
