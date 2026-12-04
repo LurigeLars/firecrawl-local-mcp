@@ -56,5 +56,6 @@ function Invoke-FirecrawlSearchBackendRefresh {
             throw "Unexpected unrelated service recreation: $Name"
         }
     }
-    "SEARXNG_REFRESH_OK image=$TargetId source=$TargetImage rollback=$Rollback internal_http=200 unrelated_containers_unchanged=true"
+    $Retention = Release-FirecrawlRollbackImage -RollbackTag $Rollback -RollbackId $CurrentImageId
+    "SEARXNG_REFRESH_OK image=$TargetId source=$TargetImage rollback=$Retention internal_http=200 unrelated_containers_unchanged=true"
 }

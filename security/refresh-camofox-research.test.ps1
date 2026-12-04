@@ -13,6 +13,7 @@ $script:Tag = ''
 $script:UpCount = 0
 $script:FailNextUp = $false
 $script:RollbackCount = 0
+$script:ReleaseCount = 0
 $script:Calls = @()
 function docker {
     $global:LASTEXITCODE = 0
@@ -52,6 +53,14 @@ function docker {
         if ($script:Busy -and $args -contains 'idle') { $global:LASTEXITCODE = 1 }
         return
     }
+    if ($args[0] -eq 'ps' -and @($args | Where-Object { $_ -like 'ancestor=*' }).Count -gt 0) {
+        if ($script:Running -ceq $Old) { return '1' * 64 }
+        return
+    }
+    if ($args[0] -eq 'image' -and $args[1] -eq 'rm') {
+        if (($args -join ' ') -cne "image rm --no-prune $script:Tag" -or $script:Running -cne $Candidate) { throw 'Unsafe rollback release.' }
+        $script:Tag = ''; $script:ReleaseCount++; return
+    }
     if ($args[0] -eq 'ps') {
         return @("firecrawl-api-1|$('3' * 64)", "firecrawl-camofox-research-1|$('1' * 64)", "firecrawl-camofox-research-proxy-1|$('2' * 64)")
     }
@@ -90,8 +99,8 @@ Assert-Refused $Candidate '*busy or unhealthy*'
 $script:Busy = $false
 $Result = Invoke-FirecrawlCamofoxRefresh -ComposeArguments @('compose','-f','fixture.yaml') -ReviewedDigest $Candidate
 if ($script:UpCount -ne 1 -or $script:Running -cne $Candidate -or
-    $script:Tag -cne ('influencerresearch-camofox:rollback-' + ('a' * 12)) -or
-    ($Result -join ' ') -notmatch 'CAMOFOX_RESEARCH_REFRESH_OK') {
+    $script:Tag -or $script:ReleaseCount -ne 1 -or
+    ($Result -join ' ') -notmatch 'CAMOFOX_RESEARCH_REFRESH_OK.*rollback=released') {
     throw 'Scoped promotion fixture failed.'
 }
 if (@($script:Calls | Where-Object { $_ -match '^exec firecrawl-camofox-research-proxy-1 sh -ec .*proxy_username.*proxy_password' }).Count -lt 2) {
@@ -112,7 +121,7 @@ try {
         if ($_.Exception.Message -notlike '*baseline restored*') { throw }
         $Rejected=$true
     }
-    if (-not $Rejected -or $script:RollbackCount -ne 1 -or $script:Running -cne $Old) { throw 'Scoped rollback fixture failed.' }
+    if (-not $Rejected -or $script:RollbackCount -ne 1 -or $script:Running -cne $Old -or $script:ReleaseCount -ne 1 -or -not $script:Tag) { throw 'Scoped rollback fixture failed or recovery tag was removed on failure.' }
 } finally {
     $env:LOCALAPPDATA = $OriginalLocalAppData
     Remove-Item -LiteralPath $Temp -Recurse -Force

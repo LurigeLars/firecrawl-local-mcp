@@ -130,7 +130,8 @@ function Invoke-ApiStage {
             } finally { $Response.Dispose() }
         } finally { $Http.Dispose() }
         Remove-Item -LiteralPath $ReceiptPath -Force
-        "API_DEPLOYED $Service $CandidateId rollback=$RollbackTag"
+        $Retention = Release-FirecrawlRollbackImage -RollbackTag $RollbackTag -RollbackId $RunningId
+        "API_DEPLOYED $Service $CandidateId rollback=$Retention"
     } catch {
         $Reason = $_.Exception.Message
         if ($Changed) {

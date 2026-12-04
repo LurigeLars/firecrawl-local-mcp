@@ -56,5 +56,6 @@ function Invoke-FirecrawlNodeHelperRefresh {
             throw "Unrelated container was recreated: $Name"
         }
     }
-    "SEARCH_PROXY_REFRESH_OK image=$CandidateId rollback=$Rollback internal_http=200 unrelated_container_ids_unchanged=true"
+    $Retention = Release-FirecrawlRollbackImage -RollbackTag $Rollback -RollbackId $BaselineId
+    "SEARCH_PROXY_REFRESH_OK image=$CandidateId rollback=$Retention internal_http=200 unrelated_container_ids_unchanged=true"
 }

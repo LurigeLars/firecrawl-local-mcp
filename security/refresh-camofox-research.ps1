@@ -136,5 +136,6 @@ function Invoke-FirecrawlCamofoxRefresh {
         } catch { throw 'Camofox promotion and rollback failed; inspect the two research sidecars locally.' }
         throw 'Camofox promotion failed; baseline restored with a local rollback override. Shared IR tag unchanged.'
     }
-    Write-Output "CAMOFOX_RESEARCH_REFRESH_OK image=$Candidate rollback=$Rollback unrelated_containers_unchanged=true"
+    $Retention = Release-FirecrawlRollbackImage -RollbackTag $Rollback -RollbackId $Old
+    Write-Output "CAMOFOX_RESEARCH_REFRESH_OK image=$Candidate rollback=$Retention unrelated_containers_unchanged=true"
 }
