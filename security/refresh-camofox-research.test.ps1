@@ -141,5 +141,8 @@ catch {
     if ($_.Exception.Message -notlike '*previous image unavailable*recover via a reviewed source revision*') { throw }
     $Rejected=$true
 }
-if (-not $Rejected -or $script:RollbackCount -ne 0) { throw 'Missing-baseline failure must not attempt a fictitious rollback.' }
+if (-not $Rejected -or $script:RollbackCount -ne 0 -or $LASTEXITCODE -ne 1) { throw 'Missing-baseline failure must not attempt a fictitious rollback.' }
+# The mocked failed Compose command is intentional and was asserted above.
+# GitHub Actions otherwise propagates the mock's LASTEXITCODE as a test failure.
+$global:LASTEXITCODE = 0
 Write-Output 'CAMOFOX_RESEARCH_REFRESH_FIXTURE_OK'
