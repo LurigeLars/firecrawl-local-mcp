@@ -112,3 +112,10 @@ function Release-FirecrawlRollbackImage {
         $global:LASTEXITCODE = $PreviousExit
     }
 }
+
+# fc.ps1 supplies RustMode only after checking active production identity.
+function Get-FirecrawlQueueGuardContainers {
+    param([switch]$RustMode)
+    if ($RustMode) { return 'firecrawl-pdf-ocr-1' }
+    return @('firecrawl-redis-1','firecrawl-rabbitmq-1','firecrawl-nuq-postgres-1')
+}

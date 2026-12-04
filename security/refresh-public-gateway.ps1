@@ -17,14 +17,13 @@ function ConvertTo-FirecrawlGatewayBindPath {
 function Invoke-FirecrawlPublicGatewayRefresh {
     param(
         [Parameter(Mandatory)][string[]]$ComposeArguments,
-        [Parameter(Mandatory)][string]$ProjectRoot
+        [Parameter(Mandatory)][string]$ProjectRoot,
+        [switch]$RustMode
     )
     $Container = 'firecrawl-gateway-1'
     $TargetImage = 'firecrawl-gateway:local'
     $Unrelated = [ordered]@{}
-    foreach ($Name in @('firecrawl-api-1','firecrawl-redis-1','firecrawl-rabbitmq-1',
-                        'firecrawl-nuq-postgres-1','firecrawl-searxng-1','firecrawl-searxng-proxy-1',
-                        'firecrawl-mcp-1')) {
+    foreach ($Name in (@('firecrawl-api-1','firecrawl-searxng-1','firecrawl-searxng-proxy-1','firecrawl-mcp-1') + @(Get-FirecrawlQueueGuardContainers -RustMode:$RustMode))) {
         $Id = (& docker inspect --format '{{.Id}}' $Name)
         if ($LASTEXITCODE -ne 0 -or [string]$Id -cnotmatch '^[a-f0-9]{64}$') {
             throw "Unrelated service unavailable: $Name"

@@ -93,3 +93,12 @@ $Rejected=$false
 try { ConvertTo-FirecrawlGatewayBindPath -Path '/run/desktop/mnt/host/c/ClaudeCode/firecrawl-local/public/../gateway' } catch { $Rejected=$true }
 if (-not $Rejected) { throw 'Path traversal accepted.' }
 Write-Host 'ROLLBACK_ORDER_POLICY_AND_BIND_PATH_TESTS_PASS'
+
+# Legacy maintenance stays strict. Shared refreshes use the active engine's dependencies.
+$Legacy = @(Get-FirecrawlQueueGuardContainers)
+$Rust = @(Get-FirecrawlQueueGuardContainers -RustMode)
+if (($Legacy -join ',') -cne 'firecrawl-redis-1,firecrawl-rabbitmq-1,firecrawl-nuq-postgres-1' -or ($Rust -join ',') -cne 'firecrawl-pdf-ocr-1') { throw 'Incorrect engine-specific maintenance dependencies.' }
+foreach ($File in @('refresh-searxng.ps1','refresh-node-helpers.ps1','refresh-node-runtime.ps1','refresh-public-gateway.ps1')) {
+    $Text = Get-Content -LiteralPath (Join-Path $PSScriptRoot $File) -Raw
+    if ($Text -notmatch [regex]::Escape('Get-FirecrawlQueueGuardContainers -RustMode:$RustMode') -or $Text -match 'firecrawl-(redis|rabbitmq|nuq-postgres)-1') { throw "Legacy queue dependency remains in shared refresh: $File" }
+}

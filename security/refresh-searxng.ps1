@@ -1,11 +1,11 @@
 # One-service patch of SearXNG. No full-stack Compose actions.
 # Caller fc.ps1 injects DPAPI-derived secrets solely for the existing post_start hook.
 function Invoke-FirecrawlSearchBackendRefresh {
-    param([Parameter(Mandatory)][string[]]$ComposeArguments)
+    param([Parameter(Mandatory)][string[]]$ComposeArguments,[switch]$RustMode)
     $Service = 'searxng'
     $Container = 'firecrawl-searxng-1'
     $Unrelated = [ordered]@{}
-    foreach ($Name in @('firecrawl-api-1','firecrawl-redis-1','firecrawl-rabbitmq-1','firecrawl-nuq-postgres-1')) {
+    foreach ($Name in (@('firecrawl-api-1') + @(Get-FirecrawlQueueGuardContainers -RustMode:$RustMode))) {
         $Id = (& docker inspect --format '{{.Id}}' $Name)
         if ($LASTEXITCODE -ne 0 -or [string]$Id -cnotmatch '^[a-f0-9]{64}$') {
             throw "Unrelated service unavailable: $Name"

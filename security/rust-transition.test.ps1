@@ -118,6 +118,19 @@ try {
     foreach ($service in @('redis','rabbitmq','nuq-postgres')) { $script:states[$service].running=$false }
     Set-Content -LiteralPath (Get-TransitionPath 'rust-transition.lock') -Value 'rust-active-v1'
     $journal | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Get-TransitionPath 'rust-transition.json')
+    # Retired legacy containers must refuse rollback before any production stop.
+    $savedRedis=$script:states.redis
+    $script:states.redis=$null
+    try { Restore-LegacyTransition -LegacyCompose @('compose','-p','firecrawl') -ProjectRoot 'synthetic' -Journal $journal; throw 'Missing legacy container accepted.' }
+    catch { if ($_.Exception.Message -notlike 'Legacy rollback unavailable*') { throw } }
+    if ($script:events.Count -ne 0) { throw 'Retired legacy container stopped live service.' }
+    $script:states.redis=$savedRedis
+    $savedTag=$script:tags['firecrawl-api:rust-transition-backup']
+    $script:tags.Remove('firecrawl-api:rust-transition-backup')
+    try { Restore-LegacyTransition -LegacyCompose @('compose','-p','firecrawl') -ProjectRoot 'synthetic' -Journal $journal; throw 'Missing legacy image accepted.' }
+    catch { if ($_.Exception.Message -notlike 'Legacy rollback image unavailable*') { throw } }
+    if ($script:events.Count -ne 0) { throw 'Missing legacy image stopped live service.' }
+    $script:tags['firecrawl-api:rust-transition-backup']=$savedTag
     foreach ($unavailable in @($false,$true)) {
         $script:failInspection=$unavailable
         try { Restore-LegacyTransition -LegacyCompose @('compose','-p','firecrawl') -ProjectRoot 'synthetic' -Journal $journal;throw 'Unsafe rollback permitted.' }
