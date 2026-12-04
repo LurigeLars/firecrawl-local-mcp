@@ -291,6 +291,23 @@ process.exit(1);
     if ($result -cne 'HEALTH_OK') { throw 'Private PDF service health was not verified.' }
 }
 
+
+# The successfully promoted candidate already has its permanent local tag.
+# Only remove the exact staging alias, never the active image or a container.
+function Release-RustStagingAlias([string]$Repository,[string]$Image) {
+    $PreviousExit=$global:LASTEXITCODE
+    try {
+        if ($Repository -cnotin @('firecrawl-rust-api','firecrawl-rust-document') -or $Image -cnotmatch '^sha256:[a-f0-9]{64}$') { throw 'Unexpected staging identity.' }
+        $Alias="${Repository}:staged"
+        if ((Get-TransitionImageId "${Repository}:local") -cne $Image -or (Get-TransitionImageId $Alias) -cne $Image) { throw 'Staging alias changed.' }
+        $Users=Invoke-McpDocker -Arguments @('ps','-a','--format','{{.Image}}')
+        if (@($Users -split '\r?\n' | Where-Object { $_ -cin @($Alias,"docker.io/library/$Alias","library/$Alias") }).Count) { throw 'A container still references the staging alias.' }
+        $null=Invoke-McpDocker -Arguments @('image','rm','--no-prune',$Alias)
+        Write-Verbose 'Promoted staging alias released.'
+    } catch { Write-Warning 'Staging alias retained: cleanup not verified.' }
+    finally { $global:LASTEXITCODE=$PreviousExit }
+}
+
 function Invoke-RustRuntimeUpdate([string[]]$ComposeArguments,[string]$ProjectRoot,[string]$Service,[string]$Revision,[string]$Digest) {
     $ErrorActionPreference='Stop'
     if ($Service -cnotin @('api','pdf-ocr')) { throw 'Unreviewed Rust update service.' }
@@ -343,6 +360,7 @@ function Invoke-RustRuntimeUpdate([string[]]$ComposeArguments,[string]$ProjectRo
     }
     $Retention = Release-FirecrawlRollbackImage -RollbackTag "${repository}:staged-rollback" -RollbackId $baseline.image
     Write-Verbose "RUST_TEMPORARY_ROLLBACK_RETENTION=$Retention"
+    Release-RustStagingAlias -Repository $repository -Image $candidate
     if ($isApi) { 'RUST_API_ONLY_UPDATE_VERIFIED' } else { 'RUST_PDF_ONLY_UPDATE_VERIFIED' }
 }
 
