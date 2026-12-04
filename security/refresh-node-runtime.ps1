@@ -95,5 +95,6 @@ function Invoke-FirecrawlNodeRuntimeRefresh {
             throw "Unrelated container changed unexpectedly: $Name"
         }
     }
-    "NODE_SUPPORT_REFRESH_OK service=$Service node=$ActualVersion image=$Candidate rollback=$Rollback gemini_restored=$GeminiConfigured unrelated_containers_unchanged=true"
+    $Retention = Release-FirecrawlRollbackImage -RollbackTag $Rollback -RollbackId $Old
+    "NODE_SUPPORT_REFRESH_OK service=$Service node=$ActualVersion image=$Candidate rollback=$Retention gemini_restored=$GeminiConfigured unrelated_containers_unchanged=true"
 }

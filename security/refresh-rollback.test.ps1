@@ -21,6 +21,9 @@ $script:Image = $script:Baseline
 $script:Present = $true
 $script:ListFails = $false
 $script:TagCalls = 0
+$script:ReleaseCalls = 0
+$script:ImageInUse = $false
+$script:UsageUnknown = $false
 function docker {
     $global:LASTEXITCODE=0
     if ($args[0] -eq 'inspect') { return $script:Running }
@@ -30,6 +33,16 @@ function docker {
         return
     }
     if ($args[0] -eq 'image' -and $args[1] -eq 'inspect') { return $script:Image }
+    if ($args[0] -eq 'ps' -and $args -contains '--filter') {
+        if ($script:UsageUnknown) { $global:LASTEXITCODE=1; return }
+        if ($script:ImageInUse) { return 'fixture-container' }
+        return
+    }
+    if ($args[0] -eq 'image' -and $args[1] -eq 'rm') {
+        if ($args.Count -ne 4 -or $args[2] -cne '--no-prune' -or $args[-1] -cne ('firecrawl-gateway:rollback-' + ('a' * 12))) { throw 'Unexpected rollback removal.' }
+        $script:ReleaseCalls++
+        return
+    }
     if ($args[0] -eq 'tag') {
         if (-not $script:Present) { $global:LASTEXITCODE=1; return }
         $script:TagCalls++
@@ -40,6 +53,17 @@ function docker {
 $Tag = Save-FirecrawlRollbackImage -Container 'firecrawl-gateway-1' -BaselineId $script:Baseline -Repository 'firecrawl-gateway' -AllowMissing
 if ($Tag -cne ('firecrawl-gateway:rollback-' + ('a' * 12)) -or $script:TagCalls -ne 1) { throw 'Available rollback must be retained.' }
 Assert-FirecrawlRollbackImage -Container 'firecrawl-gateway-1' -BaselineId $script:Baseline -RollbackTag $Tag -RollbackId $script:Baseline
+$script:ImageInUse=$true
+if ((Release-FirecrawlRollbackImage -RollbackTag $Tag -RollbackId $script:Baseline) -cne 'retained' -or $script:ReleaseCalls -ne 0) { throw 'Referenced image was removed.' }
+$script:ImageInUse=$false
+$script:UsageUnknown=$true
+if ((Release-FirecrawlRollbackImage -RollbackTag $Tag -RollbackId $script:Baseline) -cne 'retained' -or $script:ReleaseCalls -ne 0) { throw 'Unverified image usage was accepted.' }
+$script:UsageUnknown=$false
+if ((Release-FirecrawlRollbackImage -RollbackTag 'firecrawl-gateway:local' -RollbackId $script:Baseline) -cne 'retained' -or $script:ReleaseCalls -ne 0) { throw 'Live tag was accepted.' }
+$script:Image = 'sha256:' + ('b' * 64)
+if ((Release-FirecrawlRollbackImage -RollbackTag $Tag -RollbackId $script:Baseline) -cne 'retained' -or $script:ReleaseCalls -ne 0) { throw 'Changed tag was removed.' }
+$script:Image=$script:Baseline
+if ((Release-FirecrawlRollbackImage -RollbackTag $Tag -RollbackId $script:Baseline) -cne 'released' -or $script:ReleaseCalls -ne 1) { throw 'Completed unreferenced rollback was not released.' }
 $script:Image = 'sha256:' + ('b' * 64)
 $Rejected = $false
 try { Assert-FirecrawlRollbackImage -Container 'firecrawl-gateway-1' -BaselineId $script:Baseline -RollbackTag $Tag -RollbackId $script:Baseline } catch { $Rejected=$true }

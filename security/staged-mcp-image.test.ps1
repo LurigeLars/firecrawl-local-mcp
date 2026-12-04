@@ -14,6 +14,7 @@ try {
     New-Item -ItemType Directory -Path $TempRoot -Force | Out-Null
     $env:LOCALAPPDATA = $TempRoot
     . $Source
+    . (Join-Path $Repo 'security/refresh-baseline.ps1')
 
     $Files = @(
         'fc.ps1','security/staged-mcp-image.ps1','upstream/firecrawl.json',
@@ -36,6 +37,24 @@ try {
     $script:BuildCount = 0
     $script:RollbackAvailable = $false
     $script:RollbackPinned = $false
+    $script:ReleaseCount = 0
+    $global:LASTEXITCODE = 0
+    function docker {
+        $global:LASTEXITCODE = 0
+        if ($args[0] -eq 'image' -and $args[1] -eq 'inspect') {
+            if (-not $script:RollbackPinned) { $global:LASTEXITCODE=1; return }
+            return $script:PreviousId
+        }
+        if ($args[0] -eq 'ps' -and $args -contains '--filter') {
+            if ($script:ActiveId -ceq $script:PreviousId) { return 'fixture-container' }
+            return
+        }
+        if ($args[0] -eq 'image' -and $args[1] -eq 'rm') {
+            if ($args[-1] -cne ('firecrawl-mcp:rollback-' + $script:PreviousId.Substring(7,12)) -or $script:ActiveId -ceq $script:PreviousId) { throw 'Unsafe rollback release.' }
+            $script:RollbackPinned=$false; $script:ReleaseCount++; return
+        }
+        throw 'Unexpected cleanup command.'
+    }
     function Get-McpImageId { return $script:ImageId }
     function Invoke-McpDocker {
         param([string[]]$Arguments, [int]$TimeoutSeconds = 1800)
@@ -157,7 +176,7 @@ try {
         throw 'Existing rollback image is not recorded in receipt'
     }
     Invoke-McpStageSecurityCheck -Action deploy -ComposeArguments $Args -ProjectRoot $TempRoot
-    if ($script:DeployCount -ne 1) { throw 'Expected one scoped rollout with backup present' }
+    if ($script:DeployCount -ne 1 -or $script:RollbackPinned -or $script:ReleaseCount -ne 1) { throw 'Expected one scoped rollout and release of its temporary backup' }
     # Re-apply reviewed configuration even when the image ID has not changed.
     $script:ActiveId = $script:ImageId
     $script:DeployCount = 0

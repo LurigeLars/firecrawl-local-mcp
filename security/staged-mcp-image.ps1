@@ -208,7 +208,8 @@ function Invoke-McpStageSecurityCheck {
         }
         Remove-Item -LiteralPath $ReceiptPath -Force -ErrorAction Stop
         if ($Receipt.rollback_available) {
-            "MCP deployed $Id; original image retained as $RollbackTag."
+            $Retention = Release-FirecrawlRollbackImage -RollbackTag $RollbackTag -RollbackId $PreviousId
+            "MCP deployed $Id; temporary rollback retention=$Retention."
         }
         else {
             "MCP deployed $Id; original image unavailable, Git history is the recovery source."

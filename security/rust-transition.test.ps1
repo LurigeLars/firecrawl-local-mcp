@@ -160,6 +160,14 @@ try {
                 default { throw 'Unreviewed PDF operation.' }
             }
         }
+        function Release-FirecrawlRollbackImage {
+            param([string]$RollbackTag,[string]$RollbackId)
+            if ($RollbackTag -cne "${repository}:staged-rollback" -or $RollbackId -cne $baseImage) { throw 'Incorrect release scope.' }
+            $service = if ($repository -ceq 'firecrawl-rust-api') { 'api' } else { 'pdf-ocr' }
+            if ((Get-RustRollbackJournal).candidate[$service] -cne $newImage) { throw 'Released before journal commit.' }
+            $script:events.Add("release:$RollbackTag")
+            return 'released'
+        }
         function Restart-RustRuntimeService {
             param($ComposeArguments,$ProjectRoot,$Service,$Repository,[string]$Image)
             $script:events.Add("restart:$Image")
@@ -180,7 +188,7 @@ try {
         $failHealth=$false
         $receipt=Invoke-RustRuntimeUpdate -ComposeArguments @('compose') -ProjectRoot synthetic -Service pdf-ocr -Revision $journal.revision -Digest $newImage
         if ($receipt -cne 'RUST_PDF_ONLY_UPDATE_VERIFIED' -or (Get-RustRollbackJournal).candidate['pdf-ocr'] -cne $newImage -or
-            ($script:events -join ',') -cne "compose,network,scout,top,tag:firecrawl-rust-document:staged-rollback,restart:$newImage") {
+            ($script:events -join ',') -cne "compose,network,scout,top,tag:firecrawl-rust-document:staged-rollback,restart:$newImage,release:firecrawl-rust-document:staged-rollback") {
             throw 'PDF update verification or journal commit failed.'
         }
         'RUST_DOCUMENT_UPDATE_FIXTURE_PASS'
@@ -204,7 +212,7 @@ try {
         $script:jobs=0
         $receipt=Invoke-RustRuntimeUpdate -ComposeArguments @('compose') -ProjectRoot synthetic -Service api -Revision $journal.revision -Digest $newImage
         if ($receipt -cne 'RUST_API_ONLY_UPDATE_VERIFIED' -or (Get-RustRollbackJournal).candidate.api -cne $newImage -or
-            ($script:events -join ',') -cne "compose,scout,tag:firecrawl-rust-api:staged-rollback,stop:api,rust-queue-count,restart:$newImage") {
+            ($script:events -join ',') -cne "compose,scout,tag:firecrawl-rust-api:staged-rollback,stop:api,rust-queue-count,restart:$newImage,release:firecrawl-rust-api:staged-rollback") {
             throw 'API update verification or journal commit failed.'
         }
         'RUST_API_UPDATE_FIXTURE_PASS'
