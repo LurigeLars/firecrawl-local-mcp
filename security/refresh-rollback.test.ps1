@@ -24,6 +24,8 @@ $script:TagCalls = 0
 $script:ReleaseCalls = 0
 $script:ImageInUse = $false
 $script:UsageUnknown = $false
+$script:NodeLocal = $script:Baseline
+$script:NodeAliasUsers = @()
 function docker {
     $global:LASTEXITCODE=0
     if ($args[0] -eq 'inspect') { return $script:Running }
@@ -32,14 +34,21 @@ function docker {
         if ($script:Present) { return $script:Baseline }
         return
     }
-    if ($args[0] -eq 'image' -and $args[1] -eq 'inspect') { return $script:Image }
+    if ($args[0] -eq 'image' -and $args[1] -eq 'inspect') {
+        if ($args[-1] -ceq 'firecrawl-node-runtime:local') { return $script:NodeLocal }
+        return $script:Image
+    }
+    if ($args[0] -eq 'ps' -and $args -notcontains '--filter') {
+        if ($script:UsageUnknown) { $global:LASTEXITCODE=1; return }
+        return $script:NodeAliasUsers
+    }
     if ($args[0] -eq 'ps' -and $args -contains '--filter') {
         if ($script:UsageUnknown) { $global:LASTEXITCODE=1; return }
         if ($script:ImageInUse) { return 'fixture-container' }
         return
     }
     if ($args[0] -eq 'image' -and $args[1] -eq 'rm') {
-        if ($args.Count -ne 4 -or $args[2] -cne '--no-prune' -or $args[-1] -cne ('firecrawl-gateway:rollback-' + ('a' * 12))) { throw 'Unexpected rollback removal.' }
+        if ($args.Count -ne 4 -or $args[2] -cne '--no-prune' -or $args[-1] -cnotin @(('firecrawl-gateway:rollback-' + ('a' * 12)),('firecrawl-node-runtime:rollback-' + ('a' * 12)))) { throw 'Unexpected rollback removal.' }
         $script:ReleaseCalls++
         return
     }
@@ -64,6 +73,16 @@ $script:Image = 'sha256:' + ('b' * 64)
 if ((Release-FirecrawlRollbackImage -RollbackTag $Tag -RollbackId $script:Baseline) -cne 'retained' -or $script:ReleaseCalls -ne 0) { throw 'Changed tag was removed.' }
 $script:Image=$script:Baseline
 if ((Release-FirecrawlRollbackImage -RollbackTag $Tag -RollbackId $script:Baseline) -cne 'released' -or $script:ReleaseCalls -ne 1) { throw 'Completed unreferenced rollback was not released.' }
+$NodeTag='firecrawl-node-runtime:rollback-'+('a'*12)
+$script:ImageInUse=$true
+$script:NodeLocal='sha256:'+('b'*64)
+if ((Release-FirecrawlRollbackImage -RollbackTag $NodeTag -RollbackId $script:Baseline -SharedNodeAlias) -cne 'retained') { throw 'Still-used prior Node image removed.' }
+$script:NodeLocal=$script:Baseline
+$script:NodeAliasUsers=@($NodeTag)
+if ((Release-FirecrawlRollbackImage -RollbackTag $NodeTag -RollbackId $script:Baseline -SharedNodeAlias) -cne 'retained' -or $script:ReleaseCalls -ne 1) { throw 'Referenced Node alias removed.' }
+$script:NodeAliasUsers=@('firecrawl-node-runtime:local')
+if ((Release-FirecrawlRollbackImage -RollbackTag $NodeTag -RollbackId $script:Baseline -SharedNodeAlias) -cne 'released' -or $script:ReleaseCalls -ne 2) { throw 'Same-image Node rollback alias retained.' }
+$script:ImageInUse=$false
 $script:Image = 'sha256:' + ('b' * 64)
 $Rejected = $false
 try { Assert-FirecrawlRollbackImage -Container 'firecrawl-gateway-1' -BaselineId $script:Baseline -RollbackTag $Tag -RollbackId $script:Baseline } catch { $Rejected=$true }

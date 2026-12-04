@@ -75,7 +75,8 @@ function Assert-FirecrawlRollbackImage {
 function Release-FirecrawlRollbackImage {
     param(
         [Parameter(Mandatory)][string]$RollbackTag,
-        [Parameter(Mandatory)][string]$RollbackId
+        [Parameter(Mandatory)][string]$RollbackId,
+        [switch]$SharedNodeAlias
     )
     if ($RollbackTag -ceq 'unavailable') { return 'unavailable' }
     $PreviousExit = $global:LASTEXITCODE
@@ -93,10 +94,25 @@ function Release-FirecrawlRollbackImage {
             Write-Warning 'Rollback tag identity unavailable or changed; no image removed.'
             return 'retained'
         }
-        $Users = @(& docker ps -a --filter "ancestor=$RollbackId" --format '{{.ID}}' 2>$null)
-        if ($LASTEXITCODE -ne 0 -or @($Users | Where-Object { $_ }).Count -gt 0) {
-            Write-Warning 'Rollback image is referenced by a container or usage is unverified; retained.'
-            return 'retained'
+        $SameActiveNodeImage=$false
+        if ($SharedNodeAlias -and $RollbackTag -cmatch '^firecrawl-node-runtime:rollback-[a-f0-9]{12}$') {
+            $Local=[string](& docker image inspect --format '{{.Id}}' 'firecrawl-node-runtime:local' 2>$null)
+            if ($LASTEXITCODE -ne 0) { return 'retained' }
+            $SameActiveNodeImage=$Local -ceq $RollbackId
+        }
+        if ($SameActiveNodeImage) {
+            # The live shared image stays tagged local; remove only its redundant alias.
+            $Users=@(& docker ps -a --format '{{.Image}}' 2>$null)
+            if ($LASTEXITCODE -ne 0 -or @($Users | Where-Object { $_ -cin @($RollbackTag,"docker.io/library/$RollbackTag","library/$RollbackTag") }).Count) {
+                Write-Warning 'Shared Node rollback alias usage is unverified or referenced; retained.'
+                return 'retained'
+            }
+        } else {
+            $Users = @(& docker ps -a --filter "ancestor=$RollbackId" --format '{{.ID}}' 2>$null)
+            if ($LASTEXITCODE -ne 0 -or @($Users | Where-Object { $_ }).Count -gt 0) {
+                Write-Warning 'Rollback image is referenced by a container or usage is unverified; retained.'
+                return 'retained'
+            }
         }
         # The non-forced, exact-tag operation also lets Docker reject races.
         & docker image rm --no-prune $RollbackTag 2>$null | Out-Null
