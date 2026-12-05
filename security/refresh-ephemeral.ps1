@@ -46,7 +46,7 @@ function Invoke-FirecrawlEphemeralRefresh {
     }
     $RollbackRepository = if ($Service -eq 'redis') { 'firecrawl-redis' } else { 'rabbitmq' }
     $Rollback = Save-FirecrawlRollbackImage -Container $Container -BaselineId $RunningImage -Repository $RollbackRepository
-    # Redis is rebuilt from the already-reviewed pinned 8.10.3 Alpine image.
+    # Redis is rebuilt from the reviewed Alpine base pinned in Dockerfile.redis-security.
     # RabbitMQ 4.3.7 is already pulled and the exact image ID is expected.
     if ($Service -eq 'redis') {
         & docker @ComposeArguments build redis
