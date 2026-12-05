@@ -1,6 +1,6 @@
 # Manage the local Firecrawl stack.  Usage: .\fc.ps1 up | redeploy | build-mcp | redeploy-mcp | sync-upstream | down | status | logs | test | url | recover | repair-postgres-auth | import-gemini
 # The public ChatGPT gateway (compose.public.yaml) is included when public/gateway.env exists; the shared tunnel is managed separately.
-param([ValidateSet('refresh-redis', 'refresh-rabbitmq', 'refresh-searxng', 'refresh-search-proxy', 'refresh-gateway', 'refresh-playwright-router', 'refresh-llm-proxy', 'refresh-camofox-research', 'migrate-nuq-postgres', 'up', 'redeploy', 'build-mcp', 'redeploy-mcp', 'stage-api', 'deploy-api', 'maintain-stateless', 'stage-playwright', 'stage-browser', 'stage-proxy', 'deploy-playwright', 'deploy-browser', 'deploy-proxy', 'sync-upstream', 'down', 'status', 'logs', 'test', 'url', 'recover', 'repair-postgres-auth', 'import-gemini', 'rust-promote', 'rust-rollback', 'rust-deploy-document', 'rust-deploy-api')][string]$Action = 'status', [string]$Service = '', [string]$AcceptedRevision = '', [string]$ApiDigest = '', [string]$DocumentDigest = '', [string]$McpDigest = '', [string]$CamofoxDigest = '', [switch]$AllowMissingCamofoxRollback)
+param([ValidateSet('refresh-redis', 'refresh-searxng', 'refresh-search-proxy', 'refresh-gateway', 'refresh-playwright-router', 'refresh-llm-proxy', 'refresh-camofox-research', 'migrate-nuq-postgres', 'up', 'redeploy', 'build-mcp', 'redeploy-mcp', 'stage-api', 'deploy-api', 'maintain-stateless', 'stage-playwright', 'stage-browser', 'stage-proxy', 'deploy-playwright', 'deploy-browser', 'deploy-proxy', 'sync-upstream', 'down', 'status', 'logs', 'test', 'url', 'recover', 'repair-postgres-auth', 'import-gemini', 'rust-deploy-document', 'rust-deploy-api')][string]$Action = 'status', [string]$Service = '', [string]$AcceptedRevision = '', [string]$ApiDigest = '', [string]$DocumentDigest = '', [string]$CamofoxDigest = '', [switch]$AllowMissingCamofoxRollback)
 
 # Explicit local-operator recovery only; remote reviewed maintenance never passes this switch.
 if ($AllowMissingCamofoxRollback -and $Action -cne 'refresh-camofox-research') { throw 'AllowMissingCamofoxRollback is only valid for refresh-camofox-research.' }
@@ -102,19 +102,12 @@ function Get-RustMaintenanceMode {
     if ($ActionName -eq 'maintain-stateless' -and $ServiceName -cin @('mcp','playwright-service','browser-session-service','playwright-public-proxy-service')) { return $true }
     throw 'Action is not reviewed for active Rust; maintenance refused.'
 }
-$TransitionAction = $Action -in @('rust-promote','rust-rollback')
-$RustMode = $false
-if ($TransitionAction) {
-    if (-not $public -or -not $PublicProxyConfigured) { throw 'Reviewed Rust production profiles unavailable.' }
-    . (Join-Path $root 'research\rust-transition.ps1')
+$RustMode = Get-RustMaintenanceMode -ActionName $Action -ServiceName $Service -StateRoot (Join-Path $env:LOCALAPPDATA 'FirecrawlLocal')
+if ($RustMode) {
+    if (-not $public -or -not $PublicProxyConfigured) { throw 'Reviewed Rust production profiles are unavailable.' }
+    $compose += @('-f',"$root\research\compose.rust-production-plan.yaml")
 } else {
-    $RustMode = Get-RustMaintenanceMode -ActionName $Action -ServiceName $Service -StateRoot (Join-Path $env:LOCALAPPDATA 'FirecrawlLocal')
-    if ($RustMode) {
-        if (-not $public -or -not $PublicProxyConfigured) { throw 'Reviewed Rust production profiles are unavailable.' }
-        $compose += @('-f',"$root\research\compose.rust-production-plan.yaml")
-    } else {
-        Assert-LegacyEngineAction -ActionName $Action -StateRoot (Join-Path $env:LOCALAPPDATA 'FirecrawlLocal')
-    }
+    Assert-LegacyEngineAction -ActionName $Action -StateRoot (Join-Path $env:LOCALAPPDATA 'FirecrawlLocal')
 }
 
 function Assert-UpstreamFirecrawlPin([switch]$AllowHeadMismatch) {
@@ -652,7 +645,7 @@ function Import-AvailableRuntimeSecrets {
     }
 }
 
-$composeActions = @("refresh-redis", "refresh-rabbitmq", "refresh-searxng", "refresh-search-proxy", "refresh-gateway", "refresh-playwright-router", "refresh-llm-proxy", "refresh-camofox-research", "up", "redeploy", "build-mcp", "redeploy-mcp", "stage-api", "deploy-api", "maintain-stateless", "stage-playwright", "stage-browser", "stage-proxy", "deploy-playwright", "deploy-browser", "deploy-proxy", "down", "status", "logs", "recover", "repair-postgres-auth", "import-gemini", "migrate-nuq-postgres", "rust-deploy-document", "rust-deploy-api")
+$composeActions = @("refresh-redis", "refresh-searxng", "refresh-search-proxy", "refresh-gateway", "refresh-playwright-router", "refresh-llm-proxy", "refresh-camofox-research", "up", "redeploy", "build-mcp", "redeploy-mcp", "stage-api", "deploy-api", "maintain-stateless", "stage-playwright", "stage-browser", "stage-proxy", "deploy-playwright", "deploy-browser", "deploy-proxy", "down", "status", "logs", "recover", "repair-postgres-auth", "import-gemini", "migrate-nuq-postgres", "rust-deploy-document", "rust-deploy-api")
 $postgresSecretWasSet = Test-Path Env:FIRECRAWL_POSTGRES_PASSWORD_SECRET
 $postgresSecretOriginal = if ($postgresSecretWasSet) { $env:FIRECRAWL_POSTGRES_PASSWORD_SECRET } else { $null }
 $searxngSecretWasSet = Test-Path Env:FIRECRAWL_SEARXNG_SECRET_SECRET
@@ -666,10 +659,10 @@ $proxyPasswordOriginal = if ($proxyPasswordWasSet) { $env:FIRECRAWL_PUBLIC_PROXY
 $playwrightUrlWasSet = Test-Path Env:PLAYWRIGHT_MICROSERVICE_URL
 $playwrightUrlOriginal = if ($playwrightUrlWasSet) { $env:PLAYWRIGHT_MICROSERVICE_URL } else { $null }
 try {
-    if ($TransitionAction -or $Action -in $composeActions) {
+    if ($Action -in $composeActions) {
         # Only the public proxy deployment needs the existing DPAPI-backed
         # post_start hook; preserve all other reviewed secret boundaries.
-        if ($TransitionAction -or $Action -in @("deploy-proxy", "deploy-api", "refresh-searxng", "refresh-camofox-research") -or $Action -eq "migrate-nuq-postgres" -or
+        if ($Action -in @("deploy-proxy", "deploy-api", "refresh-searxng", "refresh-camofox-research") -or $Action -eq "migrate-nuq-postgres" -or
             ($Action -eq "maintain-stateless" -and $Service -in @("api", "playwright-public-proxy-service"))) {
             Set-RuntimeHookSecrets -UseRealSecrets $true
         } else {
@@ -729,14 +722,6 @@ function Assert-StatefulComposeDataSafety {
 }
 
 switch ($Action) {
-    'rust-promote' {
-        Assert-UpstreamFirecrawlPin
-        Invoke-RustPromotion -LegacyCompose $compose -ProjectRoot $root -Revision $AcceptedRevision -ApiDigest $ApiDigest -DocumentDigest $DocumentDigest -McpDigest $McpDigest
-    }
-    'rust-rollback' {
-        Assert-UpstreamFirecrawlPin
-        Invoke-RustRollback -LegacyCompose $compose -ProjectRoot $root
-    }
     'rust-deploy-document' {
         if (-not $RustMode) { throw 'Active Rust is required to update the PDF service.' }
         Assert-UpstreamFirecrawlPin
@@ -780,131 +765,6 @@ switch ($Action) {
     'refresh-redis' {
         Assert-UpstreamFirecrawlPin
         Invoke-FirecrawlEphemeralRefresh -Service 'redis' -ComposeArguments $compose
-    }
-    'refresh-rabbitmq' {
-        # Fixed Docker-MCP alias; never expose arbitrary Compose or shell input.
-        Assert-UpstreamFirecrawlPin
-        $Rabbit = 'firecrawl-rabbitmq-1'
-        $Api = 'firecrawl-api-1'
-        $Old = 'rabbitmq:4.3.7-management-alpine'
-        $Target = 'rabbitmq:4.4.0-management-alpine'
-        $TargetId = 'sha256:b768d2e09a809b48458d6c3c32fc2894643a6bfafd76264c120373eff0ee6532'
-        $Current = @(& docker inspect --format '{{.Config.Image}}|{{.State.Running}}|{{.State.Health.Status}}' $Rabbit)
-        if ($LASTEXITCODE -ne 0 -or $Current.Count -ne 1) { throw 'RabbitMQ container inspection failed.' }
-        if ([string]$Current[0] -ceq "$Target|true|healthy") {
-            $RunningId = @(& docker inspect --format '{{.Image}}' $Rabbit)
-            if ($LASTEXITCODE -ne 0 -or [string]$RunningId[0] -cne $TargetId) {
-                throw 'Running RabbitMQ 4.4 image does not match reviewed identity.'
-            }
-            'RABBITMQ_CURRENT_VERIFIED version=4.4.0 (no container changes)'
-            break
-        }
-        if ([string]$Current[0] -cne "$Old|true|healthy") { throw 'Unreviewed RabbitMQ baseline; migration refused.' }
-        $Volume = @(& docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/lib/rabbitmq"}}{{.Name}}{{end}}{{end}}' $Rabbit)
-        $HostName = @(& docker inspect --format '{{.Config.Hostname}}' $Rabbit)
-        $RedisVolume = @(& docker inspect --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' 'firecrawl-redis-1')
-        if ($LASTEXITCODE -ne 0 -or $Volume.Count -ne 1 -or
-            [string]$Volume[0] -cne 'firecrawl_firecrawl-rabbitmq-data' -or
-            [string]$HostName[0] -cne 'firecrawl-rabbitmq' -or
-            [string]$RedisVolume[0] -cne 'firecrawl_firecrawl-redis-data') {
-            throw 'Unexpected RabbitMQ/Redis data volume or node identity.'
-        }
-        $Candidate = @(& docker image inspect --format '{{.Id}}' $Target)
-        if ($LASTEXITCODE -ne 0 -or $Candidate.Count -ne 1 -or [string]$Candidate[0] -cne $TargetId) {
-            throw 'Expected reviewed RabbitMQ 4.4 image is unavailable or changed.'
-        }
-        & docker scout cves --only-severity critical,high --only-fixed --exit-code ("local://" + $Target) | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw 'RabbitMQ candidate failed fixable Critical/High security scan.' }
-        $AfterScan = @(& docker image inspect --format '{{.Id}}' $Target)
-        if ($LASTEXITCODE -ne 0 -or [string]$AfterScan[0] -cne $TargetId) {
-            throw 'RabbitMQ image identity changed during the security scan.'
-        }
-        function Assert-RabbitQueuesIdle {
-            $HostsText = @(& docker exec $Rabbit rabbitmqctl list_vhosts --formatter=json name --quiet 2>&1)
-            if ($LASTEXITCODE -ne 0) { throw 'RabbitMQ virtual host listing failed.' }
-            try { $Hosts = @((($HostsText -join [Environment]::NewLine) | ConvertFrom-Json -Depth 8)) }
-            catch { throw 'RabbitMQ virtual host listing is not valid JSON.' }
-            if ($Hosts.Count -ne 1 -or [string]$Hosts[0].name -cne '/') {
-                throw 'Unreviewed RabbitMQ virtual host: unattended upgrade refused.'
-            }
-            $QueuesText = @(& docker exec $Rabbit rabbitmqctl list_queues -p / --formatter=json name messages_ready messages_unacknowledged --quiet 2>&1)
-            if ($LASTEXITCODE -ne 0) { throw 'RabbitMQ queue listing failed.' }
-            try { $Queues = @((($QueuesText -join [Environment]::NewLine) | ConvertFrom-Json -Depth 8)) }
-            catch { throw 'RabbitMQ queue listing is not valid JSON.' }
-            foreach ($Queue in $Queues) {
-                if ($null -eq $Queue -or
-                    $null -eq $Queue.PSObject.Properties['messages_ready'] -or
-                    $null -eq $Queue.PSObject.Properties['messages_unacknowledged']) {
-                    throw 'RabbitMQ queue counters are missing.'
-                }
-                foreach ($Name in @('messages_ready','messages_unacknowledged')) {
-                    $Count = [string]$Queue.$Name
-                    if ($Count -cnotmatch '^[0-9]+$') { throw 'RabbitMQ queue counter is invalid.' }
-                    if ([int64]$Count -gt 0) { throw 'RabbitMQ still has pending or in-flight jobs.' }
-                }
-            }
-        }
-        Assert-RabbitQueuesIdle
-        & docker exec $Rabbit rabbitmqctl enable_feature_flag all | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw 'RabbitMQ 4.3 feature flags could not be prepared.' }
-        # Reuse the existing offline backup; it stops then restores the same
-        # original API/broker containers and retains their named volumes.
-        $BackupText = @(& (Join-Path $root 'scripts\backup_stateful_data.ps1') -Action Backup)
-        try { $Receipt = ($BackupText -join [Environment]::NewLine) | ConvertFrom-Json -Depth 8 }
-        catch { throw 'Backup did not produce a valid receipt.' }
-        $Backup = [string]$Receipt.backup_path
-        if ([string]::IsNullOrWhiteSpace($Backup) -or
-            -not (Test-Path -LiteralPath (Join-Path $Backup 'manifest.json') -PathType Leaf) -or
-            -not (Test-Path -LiteralPath (Join-Path $Backup 'rabbitmq-definitions.json') -PathType Leaf) -or
-            -not (Test-Path -LiteralPath (Join-Path $Backup 'rabbitmq-data\.erlang.cookie') -PathType Leaf) -or
-            [int64]$Receipt.rabbitmq_queue_count -lt 1 -or
-            [int]$Receipt.image_changes -ne 0) {
-            throw 'Incomplete RabbitMQ backup receipt; no migration performed.'
-        }
-        $ApiStopped = $false
-        try {
-            & docker stop --time 90 $Api | Out-Null
-            if ($LASTEXITCODE -ne 0) { throw 'Firecrawl API could not be stopped.' }
-            $ApiStopped = $true
-            $ApiState = @(& docker inspect --format '{{.State.Running}}' $Api)
-            if ($LASTEXITCODE -ne 0 -or [string]$ApiState[0] -cne 'false') { throw 'Firecrawl API is still running.' }
-            Assert-RabbitQueuesIdle
-            & docker @compose up -d --no-deps --no-build --force-recreate rabbitmq
-            if ($LASTEXITCODE -ne 0) { throw 'RabbitMQ 4.4 recreation failed; keep offline backup, do not downgrade.' }
-            $Healthy = $false
-            for ($Attempt = 0; $Attempt -lt 60; $Attempt++) {
-                $State = @(& docker inspect --format '{{.State.Health.Status}}' $Rabbit)
-                if ($LASTEXITCODE -eq 0 -and [string]$State[0] -ceq 'healthy') { $Healthy = $true; break }
-                Start-Sleep -Seconds 2
-            }
-            if (-not $Healthy) { throw 'RabbitMQ 4.4 did not become healthy; keep offline backup, do not downgrade.' }
-            $NewImage = @(& docker inspect --format '{{.Config.Image}}|{{.Image}}' $Rabbit)
-            $NewVolume = @(& docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/lib/rabbitmq"}}{{.Name}}{{end}}{{end}}' $Rabbit)
-            $NewHost = @(& docker inspect --format '{{.Config.Hostname}}' $Rabbit)
-            if ($LASTEXITCODE -ne 0 -or [string]$NewImage[0] -cne "$Target|$TargetId" -or
-                [string]$NewVolume[0] -cne 'firecrawl_firecrawl-rabbitmq-data' -or
-                [string]$NewHost[0] -cne 'firecrawl-rabbitmq') {
-                throw 'RabbitMQ new image/node/volume verification failed; preserve backup.'
-            }
-            & docker exec $Rabbit rabbitmqctl enable_feature_flag all | Out-Null
-            if ($LASTEXITCODE -ne 0) { throw 'RabbitMQ 4.4 feature flag activation failed.' }
-            & docker exec $Rabbit rabbitmq-diagnostics -q check_running | Out-Null
-            if ($LASTEXITCODE -ne 0) { throw 'RabbitMQ 4.4 diagnostics failed.' }
-        }
-        finally {
-            if ($ApiStopped) {
-                $ApiNow = @(& docker inspect --format '{{.State.Running}}' $Api)
-                if ($LASTEXITCODE -ne 0 -or [string]$ApiNow[0] -cne 'true') {
-                    & docker start $Api | Out-Null
-                    if ($LASTEXITCODE -ne 0) { throw 'Firecrawl API restart failed; inspect manually.' }
-                }
-            }
-        }
-        $ApiNow = @(& docker inspect --format '{{.State.Running}}' $Api)
-        if ($LASTEXITCODE -ne 0 -or [string]$ApiNow[0] -cne 'true') {
-            throw 'Firecrawl API did not recover after RabbitMQ upgrade.'
-        }
-        "RABBITMQ_UPGRADED version=4.4.0 healthy=true backup=$Backup"
     }
     'up' {
         Assert-UpstreamFirecrawlPin

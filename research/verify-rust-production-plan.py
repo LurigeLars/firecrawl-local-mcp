@@ -58,11 +58,10 @@ with tempfile.TemporaryDirectory(prefix="fc-rust-plan-") as work:
         assert s[service]==old[service],service
     for service in ("playwright-router","camofox-research-proxy"):
         assert s.get(service)==old.get(service),service
-    rollback=config(extra+["--profile","legacy-rollback"])
-    for service in ("redis","rabbitmq","nuq-postgres"):
-        assert service not in s or "legacy-rollback" in s[service].get("profiles",[])
-        actual=rollback["services"][service].copy();actual.pop("profiles",None)
-        assert actual==old[service],service
+    all_profiles=config(extra+["--profile","*"])
+    for model in (rust, all_profiles):
+        assert not {"redis","rabbitmq","nuq-postgres","foundationdb","foundationdb-init"} & model["services"].keys()
+        assert not {"firecrawl-redis-data","firecrawl-rabbitmq-data","nuq-postgres-data","fdb-data","fdb-cluster-file"} & model["volumes"].keys()
     # Even when the existing public proxy profile is active, its services
     # and credentials stay on the original paths.
     old_proxy=config(["--profile","public-proxy"])

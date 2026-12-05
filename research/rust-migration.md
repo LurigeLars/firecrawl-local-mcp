@@ -1,5 +1,7 @@
 # Rust migration spike (#231)
 
+The legacy engine rollback and migration launcher actions have been retired for production. The historical notes below record the transition. Current Rust operations use the scoped API and PDF image updates and the durable SQLite job store.
+
 Status: investigation only. No Compose, public routes, or production dependencies changed.
 
 ## Evidence

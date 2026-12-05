@@ -20,6 +20,8 @@ updates:
       - "/security"
     multi-ecosystem-group: weekly-dependencies
     patterns: ["*"]
+    ignore:
+      - dependency-name: "rabbitmq"
     groups:
       security-minor-patch:
         applies-to: "security-updates"

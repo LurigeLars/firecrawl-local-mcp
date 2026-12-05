@@ -33,7 +33,7 @@ try {
     $script:shape = 'firecrawl-api:latest|firecrawl|api|'
     Assert-LegacyEngineAction -ActionName redeploy -StateRoot $root
     $script:shape = 'firecrawl-rust-api:local|firecrawl|api|rust-jobs'
-    foreach ($action in @('up','redeploy','down','stage-api','deploy-api','maintain-stateless','recover','refresh-rabbitmq','redeploy-mcp','test')) { Expect-Refusal $action }
+    foreach ($action in @('up','redeploy','down','stage-api','deploy-api','maintain-stateless','recover','redeploy-mcp','test')) { Expect-Refusal $action }
     $script:shape = 'firecrawl-api|firecrawl|api|rust-jobs'
     Expect-Refusal up
     $script:shape = 'firecrawl-api|foreign|api|'
@@ -78,7 +78,7 @@ try {
         if (-not (Get-RustMaintenanceMode -ActionName $action -StateRoot $root)) { throw 'Expected shared sidecar action refused.' }
     }
     if (-not (Get-RustMaintenanceMode -ActionName maintain-stateless -ServiceName mcp -StateRoot $root)) { throw 'Expected MCP action refused.' }
-    foreach ($action in @('up','redeploy','down','test','stage-api','deploy-api','refresh-redis','refresh-rabbitmq','repair-postgres-auth','migrate-nuq-postgres','sync-upstream')) { Expect-ModeRefusal $action }
+    foreach ($action in @('up','redeploy','down','test','stage-api','deploy-api','refresh-redis','repair-postgres-auth','migrate-nuq-postgres','sync-upstream')) { Expect-ModeRefusal $action }
     Expect-ModeRefusal maintain-stateless api
     $script:shape='firecrawl-rust-api:local|firecrawl|api|false|firecrawl_rust-jobs:true'
     Expect-ModeRefusal refresh-gateway

@@ -262,23 +262,15 @@ MCP registration (user scope, done once):
 claude mcp add-json firecrawl-mcp -s user '{"type":"stdio","command":"node","args":["<repo-path>/local-mcp/stdio-proxy.mjs"],"env":{"FIRECRAWL_API_URL":"http://127.0.0.1:3002"}}'
 ```
 
-## RabbitMQ 4.4 maintenance through Docker-MCP
+## Rust production engine
 
-The existing `firecrawl-rabbitmq-refresh` allowlisted alias now performs the
-reviewed, one-time 4.3.7 → 4.4.0 migration from `fc.ps1 refresh-rabbitmq`.
-It validates the exact image, broker health, default vhost, empty queues,
-persistent named volume and stable node name; enables feature flags, runs the
-existing offline RabbitMQ/Redis backup, then recreates **only** RabbitMQ.
-The API is paused during the change and restarted afterward. Image and volume
-identity, broker health and RabbitMQ diagnostics are verified before success.
+Firecrawl's Rust API persists jobs in SQLite on the `rust-jobs` volume.
+The active Compose model excludes RabbitMQ, Redis, NUQ PostgreSQL and
+FoundationDB. The launcher no longer offers the previous engine migration
+or rollback commands. Scoped Rust API and PDF image updates keep their
+own health checks and temporary same-engine rollback.
 
-This operation never deletes volumes, performs generic Compose redeploys, or
-automatically downgrades a migrated broker. Backups remain private under the
-local Firecrawl backup directory and are retained for recovery. Unexpected
-queue traffic, node identities, image hashes or failed backup checks abort
-the upgrade. On repeat runs an already healthy 4.4.0 broker is left unchanged.
-
-## NUQ PostgreSQL named volume
+## NUQ PostgreSQL volume for legacy standalone installations
 
 `nuq-postgres` holds Firecrawl's NUQ job queue, not long-term data: its tables
 are queued/active scrape and crawl jobs (cleaned by pg_cron within hours) and
