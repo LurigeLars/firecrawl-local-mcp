@@ -1,6 +1,4 @@
-# Config-only production transition candidate. NOT selected by fc.ps1.
-# Requires upstream + local + public Compose files in that order.
-# Do not activate until canary, client authentication, drain, rollback and maintenance gates pass.
+# Active Rust overlay for the pinned upstream, local and public Compose files.
 x-image-revision: &image-revision
   org.opencontainers.image.source: https://github.com/LurigeLars/firecrawl-local-mcp
   org.opencontainers.image.revision: ${SOURCE_REVISION:-unknown}
@@ -124,18 +122,21 @@ services:
       api:
         condition: service_started
 
-  # Keep definitions and named volumes for explicit rollback. Default Rust
-  # config does NOT schedule these legacy queue services.
-  redis:
-    profiles: ["legacy-rollback"]
-  rabbitmq:
-    profiles: ["legacy-rollback"]
-  nuq-postgres:
-    profiles: ["legacy-rollback"]
+  # Remove legacy queues from the resolved model even when all profiles are enabled.
+  redis: !reset null
+  rabbitmq: !reset null
+  nuq-postgres: !reset null
+  foundationdb: !reset null
+  foundationdb-init: !reset null
 
 networks:
   rust_documents:
     internal: true
 volumes:
+  firecrawl-redis-data: !reset null
+  firecrawl-rabbitmq-data: !reset null
+  nuq-postgres-data: !reset null
+  fdb-data: !reset null
+  fdb-cluster-file: !reset null
   rust-token:
   rust-jobs:

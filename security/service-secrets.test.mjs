@@ -78,7 +78,7 @@ test('launcher no longer loads legacy secrets.env and supplies hook variables on
 });
 
 test('runtime recovery restores tmpfs secrets without rebuilding the stack', () => {
-  assert.match(launcher, /ValidateSet\([^)]*'up', 'redeploy', 'build-mcp', 'redeploy-mcp', 'stage-api', 'deploy-api', 'maintain-stateless', 'stage-playwright', 'stage-browser', 'stage-proxy', 'deploy-playwright', 'deploy-browser', 'deploy-proxy', 'sync-upstream', 'down', 'status', 'logs', 'test', 'url', 'recover', 'repair-postgres-auth', 'import-gemini', 'rust-promote', 'rust-rollback', 'rust-deploy-document', 'rust-deploy-api'\)/);
+  assert.match(launcher, /ValidateSet\([^)]*'up', 'redeploy', 'build-mcp', 'redeploy-mcp', 'stage-api', 'deploy-api', 'maintain-stateless', 'stage-playwright', 'stage-browser', 'stage-proxy', 'deploy-playwright', 'deploy-browser', 'deploy-proxy', 'sync-upstream', 'down', 'status', 'logs', 'test', 'url', 'recover', 'repair-postgres-auth', 'import-gemini', 'rust-deploy-document', 'rust-deploy-api'\)/);
   assert.match(launcher, /'redeploy' \{/);
   assert.match(launcher, /docker @compose up -d --build --force-recreate/);
   assert.match(launcher, /function Import-ServiceRuntimeSecrets/);
@@ -276,11 +276,6 @@ test('whole-stack Compose refuses to recreate stateful containers without review
   assert.match(guard, /Complete isolated backup\/migration first/);
   assert.match(guard, /config --images rabbitmq/);
   assert.match(guard, /RabbitMQ image change pending/);
-  assert.match(launcher, /'refresh-rabbitmq' \{[\s\S]*?\$Current/);
-  assert.doesNotMatch(
-    launcher.split("    'refresh-rabbitmq' {")[1]?.split("    'up' {")[0] ?? '',
-    /Invoke-FirecrawlEphemeralRefresh -Service 'rabbitmq'/,
-  );
   assert.match(launcher, /'up' \{\s*Assert-UpstreamFirecrawlPin\s*Assert-StatefulComposeDataSafety\s*docker @compose up -d --build/);
   assert.match(launcher, /'redeploy' \{\s*Assert-UpstreamFirecrawlPin\s*Assert-StatefulComposeDataSafety\s*docker @compose up -d --build --force-recreate/);
   const staged = launcher.split("    'maintain-stateless' {")[1]?.split("    'stage-api' {")[0];
@@ -326,24 +321,9 @@ test('stateful backup refuses image changes and preserves RabbitMQ quorum identi
 });
 
 
-test('Firecrawl cache refresh is scoped, while RabbitMQ 4.4 requires explicit state migration', () => {
+test('legacy Redis refresh remains scoped', () => {
   const source = readFileSync(new URL('./refresh-ephemeral.ps1', import.meta.url), 'utf8');
   assert.match(launcher, /'refresh-redis' \{\s*Assert-UpstreamFirecrawlPin\s*Invoke-FirecrawlEphemeralRefresh -Service 'redis'/);
-  const rabbitAction = launcher.split("    'refresh-rabbitmq' {")[1]?.split("    'up' {")[0];
-  assert.ok(rabbitAction, 'RabbitMQ action remains registered');
-  assert.match(rabbitAction, /Assert-UpstreamFirecrawlPin/);
-  assert.match(rabbitAction, /RABBITMQ_CURRENT_VERIFIED/);
-  assert.match(rabbitAction, /RABBITMQ_UPGRADED/);
-  assert.match(rabbitAction, /Assert-RabbitQueuesIdle/);
-  assert.match(rabbitAction, /backup_stateful_data\.ps1/);
-  assert.match(rabbitAction, /rabbitmq-data\\\.erlang\.cookie/);
-  assert.match(rabbitAction, /--no-deps --no-build --force-recreate rabbitmq/);
-  assert.match(rabbitAction, /TargetId/);
-  assert.match(rabbitAction, /enable_feature_flag all/);
-  assert.match(rabbitAction, /docker scout cves --only-severity critical,high --only-fixed --exit-code/);
-  assert.match(rabbitAction, /do not downgrade/);
-  assert.doesNotMatch(rabbitAction, /down -v|volume rm|--renew-anon-volumes/);
-  assert.doesNotMatch(rabbitAction, /Invoke-FirecrawlEphemeralRefresh -Service 'rabbitmq'/);
   assert.match(source, /ValidateSet\('redis','rabbitmq'\)/);
   assert.match(source, /--no-deps --no-build --force-recreate --renew-anon-volumes/);
   assert.match(source, /scout cves --only-severity critical,high --only-fixed --exit-code/);
@@ -364,7 +344,7 @@ test('Firecrawl cache refresh is scoped, while RabbitMQ 4.4 requires explicit st
 
 
 test('ephemeral service refresh receives only non-secret Compose parse placeholders', () => {
-  assert.match(launcher, /\$composeActions = @\("refresh-redis", "refresh-rabbitmq", "refresh-searxng", "refresh-search-proxy", "refresh-gateway", "refresh-playwright-router", "refresh-llm-proxy", "refresh-camofox-research", "up", "redeploy"/);
+  assert.match(launcher, /\$composeActions = @\("refresh-redis", "refresh-searxng", "refresh-search-proxy", "refresh-gateway", "refresh-playwright-router", "refresh-llm-proxy", "refresh-camofox-research", "up", "redeploy"/);
   assert.match(launcher, /\$env:FIRECRAWL_POSTGRES_PASSWORD_SECRET = "compose-config-only"/);
   assert.match(launcher, /\$env:FIRECRAWL_SEARXNG_SECRET_SECRET = "compose-config-only"/);
   assert.match(launcher, /Set-RuntimeHookSecrets -UseRealSecrets \(\$Action -in @\("up", "redeploy"\)\)/);
@@ -442,10 +422,10 @@ test('last two stale Firecrawl Node 26.10 containers are upgraded individually',
   assert.doesNotMatch(source, /down -v|docker volume rm|--remove-orphans|docker compose down/);
 });
 
-test('explicit Rust transitions use the existing real runtime secret hooks', () => {
-  assert.match(launcher, /\$TransitionAction = \$Action -in @\('rust-promote','rust-rollback'\)/);
-  assert.match(launcher, /if \(\$TransitionAction -or \$Action -in \$composeActions\)/);
-  assert.match(launcher, /if \(\$TransitionAction -or \$Action -in @\("deploy-proxy", "deploy-api", "refresh-searxng", "refresh-camofox-research"\)/);
+test('retired legacy transition and RabbitMQ update actions are absent from the launcher', () => {
+  assert.doesNotMatch(launcher, /rust-promote|rust-rollback|refresh-rabbitmq/);
+  assert.match(launcher, /'rust-deploy-api' \{[\s\S]*?Invoke-RustRuntimeUpdate/);
+  assert.match(launcher, /'rust-deploy-document' \{[\s\S]*?Invoke-RustRuntimeUpdate/);
 });
 
 test('Camofox research refresh retains the real DPAPI hook and only recreates its two services', () => {
