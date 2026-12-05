@@ -1,11 +1,11 @@
 # One-service patch of SearXNG. No full-stack Compose actions.
 # Caller fc.ps1 injects DPAPI-derived secrets solely for the existing post_start hook.
 function Invoke-FirecrawlSearchBackendRefresh {
-    param([Parameter(Mandatory)][string[]]$ComposeArguments)
+    param([Parameter(Mandatory)][string[]]$ComposeArguments,[switch]$RustMode)
     $Service = 'searxng'
     $Container = 'firecrawl-searxng-1'
     $Unrelated = [ordered]@{}
-    foreach ($Name in @('firecrawl-api-1','firecrawl-redis-1','firecrawl-rabbitmq-1','firecrawl-nuq-postgres-1')) {
+    foreach ($Name in (@('firecrawl-api-1') + @(Get-FirecrawlQueueGuardContainers -RustMode:$RustMode))) {
         $Id = (& docker inspect --format '{{.Id}}' $Name)
         if ($LASTEXITCODE -ne 0 -or [string]$Id -cnotmatch '^[a-f0-9]{64}$') {
             throw "Unrelated service unavailable: $Name"
@@ -18,13 +18,13 @@ function Invoke-FirecrawlSearchBackendRefresh {
     if ($LASTEXITCODE -ne 0 -or $TargetImage -cnotmatch '^searxng/searxng:[0-9]{4}[.][0-9]{1,2}[.][0-9]{1,2}-[0-9a-f]{7,}$') {
         throw 'Compose does not pin SearXNG to an exact versioned tag.'
     }
+    $Rollback = Save-FirecrawlRollbackImage -Container $Container -BaselineId $CurrentImageId -Repository 'searxng/searxng' -AllowMissing
     & docker @ComposeArguments pull $Service
     if ($LASTEXITCODE -ne 0) { throw 'Pulling the reviewed SearXNG image failed; running container untouched.' }
     $TargetId = [string](& docker image inspect --format '{{.Id}}' $TargetImage)
     if ($LASTEXITCODE -ne 0 -or $TargetId -cnotmatch '^sha256:[a-f0-9]{64}$') {
         throw 'Reviewed SearXNG image is not present after pull.'
     }
-    $Rollback = 'none'
     if ([string]$CurrentImageId -cne $TargetId) {
         # Exact local image SHA is checked before and after fail-closed Scout scan.
         & docker scout cves --only-severity critical,high --only-fixed --exit-code ("local://" + $TargetId) | Out-Null
@@ -33,7 +33,7 @@ function Invoke-FirecrawlSearchBackendRefresh {
         if ($LASTEXITCODE -ne 0 -or [string]$AfterScan -cne $TargetId) {
             throw 'SearXNG image identity changed after scan.'
         }
-        $Rollback = Save-FirecrawlRollbackImage -Container $Container -BaselineId $CurrentImageId -Repository 'searxng/searxng'
+        Assert-FirecrawlRollbackImage -Container $Container -BaselineId $CurrentImageId -RollbackTag $Rollback -RollbackId $CurrentImageId
         & docker @ComposeArguments up -d --no-deps --no-build --force-recreate $Service
         if ($LASTEXITCODE -ne 0) { throw 'Scoped SearXNG recreation failed.' }
     }
@@ -56,5 +56,6 @@ function Invoke-FirecrawlSearchBackendRefresh {
             throw "Unexpected unrelated service recreation: $Name"
         }
     }
-    "SEARXNG_REFRESH_OK image=$TargetId source=$TargetImage rollback=$Rollback internal_http=200 unrelated_containers_unchanged=true"
+    $Retention = Release-FirecrawlRollbackImage -RollbackTag $Rollback -RollbackId $CurrentImageId
+    "SEARXNG_REFRESH_OK image=$TargetId source=$TargetImage rollback=$Retention internal_http=200 unrelated_containers_unchanged=true"
 }

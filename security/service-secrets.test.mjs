@@ -23,9 +23,11 @@ test('one-service refreshes use the running image as baseline instead of hard-co
     const source = readFileSync(new URL(`./${name}.ps1`, import.meta.url), 'utf8');
     assert.match(source, /Get-FirecrawlRunningImage -Container \$Container/, name);
     assert.match(source, /Save-FirecrawlRollbackImage -Container \$Container -BaselineId/, name);
-    // Only the unused RabbitMQ branch of refresh-ephemeral still names an exact image id.
     const ids = (source.match(/'sha256:[0-9a-f]{64}'/g) || []).filter(id => !source.includes(`$RabbitTarget = ${id}`));
-    assert.deepEqual(ids, [], `${name} hard-codes an image id`);
+    assert.deepEqual(ids, [], name + ' contains an unexpected literal image id');
+    const reservation = source.split('\n').find(line => line.includes('Save-FirecrawlRollbackImage -Container'));
+    if (name === 'refresh-ephemeral') assert.doesNotMatch(reservation, /-AllowMissing/);
+    else assert.match(reservation, /-AllowMissing/);
     assert.doesNotMatch(source, /node:\d+\[?\.\]?\d+\[?\.\]?\d+-alpine@sha256:[0-9a-f]{64}|\^v\d+\[\.\]/, `${name} hard-codes a Node pin`);
   }
 });
@@ -76,7 +78,7 @@ test('launcher no longer loads legacy secrets.env and supplies hook variables on
 });
 
 test('runtime recovery restores tmpfs secrets without rebuilding the stack', () => {
-  assert.match(launcher, /ValidateSet\([^)]*'up', 'redeploy', 'build-mcp', 'redeploy-mcp', 'stage-api', 'deploy-api', 'maintain-stateless', 'stage-playwright', 'stage-browser', 'stage-proxy', 'deploy-playwright', 'deploy-browser', 'deploy-proxy', 'sync-upstream', 'down', 'status', 'logs', 'test', 'url', 'recover', 'repair-postgres-auth', 'import-gemini'\)/);
+  assert.match(launcher, /ValidateSet\([^)]*'up', 'redeploy', 'build-mcp', 'redeploy-mcp', 'stage-api', 'deploy-api', 'maintain-stateless', 'stage-playwright', 'stage-browser', 'stage-proxy', 'deploy-playwright', 'deploy-browser', 'deploy-proxy', 'sync-upstream', 'down', 'status', 'logs', 'test', 'url', 'recover', 'repair-postgres-auth', 'import-gemini', 'rust-promote', 'rust-rollback', 'rust-deploy-document', 'rust-deploy-api'\)/);
   assert.match(launcher, /'redeploy' \{/);
   assert.match(launcher, /docker @compose up -d --build --force-recreate/);
   assert.match(launcher, /function Import-ServiceRuntimeSecrets/);
@@ -84,7 +86,11 @@ test('runtime recovery restores tmpfs secrets without rebuilding the stack', () 
   assert.match(launcher, /StandardInput\.Write\(\$InputText\)/);
   assert.match(launcher, /Invoke-DockerWithExactStdin -InputText \$postgres/);
   assert.match(launcher, /Invoke-DockerWithExactStdin -InputText \$searxng/);
-  assert.match(launcher, /'recover' \{\s*Import-ServiceRuntimeSecrets\s*Import-AvailableRuntimeSecrets\s*if \(-not \(Test-PostgresRuntimePassword\)\)/s);
+  assert.match(launcher, /'recover' \{\s*if \(\$RustMode\) \{\s*Import-SearchRuntimeSecret\s*Import-AvailableRuntimeSecrets\s*'Rust shared runtime secrets: restored'\s*break\s*\}\s*Import-ServiceRuntimeSecrets\s*Import-AvailableRuntimeSecrets\s*if \(-not \(Test-PostgresRuntimePassword\)\)/s);
+  const shared = launcher.slice(launcher.indexOf('function Import-SearchRuntimeSecret {'), launcher.indexOf('function Import-PostgresRuntimeSecret('));
+  assert.match(shared, /Invoke-DockerWithExactStdin -InputText \$searxng/);
+  assert.doesNotMatch(shared, /postgres|nuq-postgres/i);
+  assert.match(launcher, /function Import-ServiceRuntimeSecrets \{[\s\S]+?Import-SearchRuntimeSecret\s*\}/s);
 });
 
 test('exact stdin helper does not append a host newline to runtime secrets', () => {
@@ -358,7 +364,7 @@ test('Firecrawl cache refresh is scoped, while RabbitMQ 4.4 requires explicit st
 
 
 test('ephemeral service refresh receives only non-secret Compose parse placeholders', () => {
-  assert.match(launcher, /\$composeActions = @\("refresh-redis", "refresh-rabbitmq", "refresh-searxng", "refresh-search-proxy", "refresh-gateway", "refresh-playwright-router", "refresh-llm-proxy", "up", "redeploy"/);
+  assert.match(launcher, /\$composeActions = @\("refresh-redis", "refresh-rabbitmq", "refresh-searxng", "refresh-search-proxy", "refresh-gateway", "refresh-playwright-router", "refresh-llm-proxy", "refresh-camofox-research", "up", "redeploy"/);
   assert.match(launcher, /\$env:FIRECRAWL_POSTGRES_PASSWORD_SECRET = "compose-config-only"/);
   assert.match(launcher, /\$env:FIRECRAWL_SEARXNG_SECRET_SECRET = "compose-config-only"/);
   assert.match(launcher, /Set-RuntimeHookSecrets -UseRealSecrets \(\$Action -in @\("up", "redeploy"\)\)/);
@@ -368,7 +374,7 @@ test('ephemeral service refresh receives only non-secret Compose parse placehold
 test('SearXNG critical certifi remediation is one-service scoped and protected by runtime secrets', () => {
   const refresh = readFileSync(new URL('./refresh-searxng.ps1', import.meta.url), 'utf8');
   assert.match(launcher, /'refresh-searxng' \{\s*Assert-UpstreamFirecrawlPin\s*Invoke-FirecrawlSearchBackendRefresh/);
-  assert.match(launcher, /\$Action -in @\("deploy-proxy", "deploy-api", "refresh-searxng"\)/);
+  assert.match(launcher, /\$Action -in @\("deploy-proxy", "deploy-api", "refresh-searxng", "refresh-camofox-research"\)/);
   // The target is the exact versioned tag in Compose, pulled and then identified by image id.
   assert.match(refresh, /config --images \$Service/);
   assert.match(refresh, /Compose does not pin SearXNG to an exact versioned tag/);
@@ -434,4 +440,20 @@ test('last two stale Firecrawl Node 26.10 containers are upgraded individually',
   assert.match(compose, /playwright-router:\s*\n\s*profiles: \["public-proxy"\]\s*\n\s*image: firecrawl-node-runtime:local\s*\n\s*build:/);
   assert.match(compose, /llm-proxy:\s*\n\s*image: firecrawl-node-runtime:local/);
   assert.doesNotMatch(source, /down -v|docker volume rm|--remove-orphans|docker compose down/);
+});
+
+test('explicit Rust transitions use the existing real runtime secret hooks', () => {
+  assert.match(launcher, /\$TransitionAction = \$Action -in @\('rust-promote','rust-rollback'\)/);
+  assert.match(launcher, /if \(\$TransitionAction -or \$Action -in \$composeActions\)/);
+  assert.match(launcher, /if \(\$TransitionAction -or \$Action -in @\("deploy-proxy", "deploy-api", "refresh-searxng", "refresh-camofox-research"\)/);
+});
+
+test('Camofox research refresh retains the real DPAPI hook and only recreates its two services', () => {
+  const refresh = readFileSync(new URL('./refresh-camofox-research.ps1', import.meta.url), 'utf8');
+  assert.match(launcher, /\$Action -in @\("deploy-proxy", "deploy-api", "refresh-searxng", "refresh-camofox-research"\)/);
+  assert.match(launcher, /'refresh-camofox-research' \{\s*Assert-UpstreamFirecrawlPin/);
+  assert.match(refresh, /\$Services = @\('camofox-research','camofox-research-proxy'\)/);
+  assert.match(refresh, /\$Up = @\('up','-d','--no-deps','--no-build','--pull','never','--force-recreate'\) \+ \$Services/);
+  assert.match(refresh, /proxy_username && test -s \/run\/firecrawl-proxy-secrets\/proxy_password/);
+  assert.doesNotMatch(refresh, /docker compose down|docker volume rm|--remove-orphans/);
 });

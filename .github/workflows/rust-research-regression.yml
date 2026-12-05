@@ -1,0 +1,341 @@
+name: Rust research regression
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-research-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    # pull_request has no paths filter so that the required gate always reports; this job
+    # applies the same filter and the jobs below are skipped when nothing relevant changed.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.filter.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: filter
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" != pull_request ]; then echo run=true >> "$GITHUB_OUTPUT"; exit 0; fi
+          # The PR merge commit: HEAD^1 is the base, so this diff is exactly the PR's changes.
+          if git diff --quiet HEAD^1 HEAD -- ':(glob)research/**' ':(glob)playwright/public-proxy-router*' ':(glob)public/gateway/camofox-tools*' ':(glob)public/gateway/policy*' ':(glob)searxng/lang-proxy.mjs' ':(glob)llm/trim-proxy.mjs' ':(glob).github/workflows/rust-research-regression.yml'; then
+            echo run=false >> "$GITHUB_OUTPUT"
+          else
+            echo run=true >> "$GITHUB_OUTPUT"
+          fi
+
+  rust-table-fixture:
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout research
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Verify production-sidecar canary Compose topology
+        run: |
+          python3 research/verify-canary-compose.py
+          node --check research/verify-mcp-load.mjs
+          node --check research/verify-canary-search-diagnostics.mjs
+          pwsh -NoProfile -File research/rust-canary.ps1
+      - name: Check static scrape contract
+        run: node --test research/rust-scrape-contract.test.mjs research/searxng-proxy-contract.test.mjs research/model-proxy-contract.test.mjs playwright/public-proxy-router.test.mjs public/gateway/camofox-tools.test.mjs public/gateway/policy-ssrf.test.mjs
+      - name: Verify SQLite durability experiment
+        run: python3 research/sqlite-job-contract.py
+      - name: Build pinned candidate and run Markdown regression tests
+        run: docker build --progress plain --target table-test -t firecrawl-rust-table-ci:review -f research/Dockerfile.rust-table-ci research
+      - name: Check every captured EIA cell in both cleanup modes
+        run: python3 research/verify-eia-fixture.py
+      - name: Build isolated OCR research stage
+        run: docker build --progress plain --target ocr-test -t firecrawl-rust-ocr-ci:review -f research/Dockerfile.rust-table-ci research
+      - name: Verify selective OCR on synthetic mixed PDF
+        run: |
+          timeout 120s docker run --rm --pull=never --network none --read-only \
+            --user 65532:65532 --cap-drop ALL --security-opt no-new-privileges \
+            --memory 1g --memory-swap 1g --pids-limit 64 --cpus 2 \
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,size=128m,mode=1777 \
+            firecrawl-rust-ocr-ci:review
+      - name: Smoke isolated OCR HTTP server and worker
+        run: |
+          cid=$(docker run -d --pull=never --network none --read-only --init=false \
+            --user 65532:65532 --cap-drop ALL --security-opt no-new-privileges \
+            --memory 1g --memory-swap 1g --pids-limit 64 --cpus 2 \
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,size=128m,mode=1777 \
+            --entrypoint /usr/local/bin/pdf-ocr-service firecrawl-rust-ocr-ci:review)
+          trap 'docker rm -f "$cid" >/dev/null' EXIT
+          timeout 100s docker exec "$cid" python3 -B /research/verify-ocr-service.py
+      - name: Live PDF and Office through isolated document sidecar (separate evidence)
+        id: live_pdf
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          net="fc-pdf-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          worker=""
+          candidate=""
+          cleanup() {
+            if [ -n "$candidate" ]; then docker rm -f "$candidate" >/dev/null || true; fi
+            if [ -n "$worker" ]; then docker rm -f "$worker" >/dev/null || true; fi
+            docker network rm "$net" >/dev/null || true
+          }
+          docker network create --internal "$net" >/dev/null
+          trap cleanup EXIT
+          worker=$(docker run -d --pull=never --network "$net" --network-alias pdf-ocr --read-only --init=false \
+            --user 65532:65532 --cap-drop ALL --security-opt no-new-privileges \
+            --memory 1g --memory-swap 1g --pids-limit 64 --cpus 2 \
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,size=128m,mode=1777 \
+            --entrypoint /usr/local/bin/pdf-ocr-service firecrawl-rust-ocr-ci:review)
+          candidate=$(docker create --pull=never --network "$net" --read-only \
+            --user 65532:65532 --cap-drop ALL --security-opt no-new-privileges \
+            --memory 1g --memory-swap 1g --pids-limit 64 --cpus 2 \
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777 \
+            --mount type=bind,source="$PWD/research/verify-pdf-sidecar.py",target=/tmp/verify-pdf-sidecar.py,readonly \
+            --entrypoint sh firecrawl-rust-ocr-ci:review -ec 'umask 077; printf %s synthetic-ci-token-not-a-real-secret-0123456789 > /tmp/token; export CANDIDATE_TOKEN_FILE=/tmp/token CANDIDATE_PDF_ENABLED=1; exec /usr/local/bin/candidate-main')
+          docker network connect bridge "$candidate"
+          docker start "$candidate" >/dev/null
+          test "$(docker network inspect --format '{{.Internal}}' "$net")" = true
+          test "$(docker inspect --format '{{len .NetworkSettings.Networks}}' "$worker")" = 1
+          test "$(docker inspect --format '{{len .Mounts}}' "$worker")" = 0
+          timeout 190s docker exec "$candidate" python3 -B /tmp/verify-pdf-sidecar.py
+      - name: Smoke actual isolated candidate server process
+        run: |
+          timeout 75s docker run --rm --pull=never --network none --read-only \
+            --user 65532:65532 --cap-drop ALL --security-opt no-new-privileges \
+            --memory 1g --memory-swap 1g --pids-limit 64 --cpus 2 \
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777 \
+            --entrypoint python3 firecrawl-rust-ocr-ci:review -B /research/verify-candidate-process.py --batch
+
+      - name: Build existing pinned MCP image
+        run: docker build --progress plain -t firecrawl-locked-mcp:research -f public/Dockerfile.mcp public
+      - name: Capture actual MCP request envelopes using synthetic loopback API
+        run: |
+          timeout 140s docker run --rm --pull=never --network none --read-only \
+            --cap-drop ALL --security-opt no-new-privileges \
+            --memory 512m --memory-swap 512m --pids-limit 64 --cpus 2 \
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,size=32m,mode=1777 \
+            --mount type=bind,source="$PWD/research/locked-mcp-http-contract.mjs",target=/tmp/locked-mcp-http-contract.mjs,readonly \
+            --entrypoint node firecrawl-locked-mcp:research /tmp/locked-mcp-http-contract.mjs
+
+      - name: Actual locked MCP client against candidate (offline denials)
+        run: |
+          cid=$(docker run -d --pull=never --network none --read-only \
+            --user 65532:65532 --cap-drop ALL --security-opt no-new-privileges \
+            --memory 1g --memory-swap 1g --pids-limit 64 --cpus 2 \
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777 \
+            --entrypoint sh firecrawl-rust-ocr-ci:review -ec 'umask 077; printf %s synthetic-ci-token-not-a-real-secret-0123456789 > /tmp/token; export CANDIDATE_TOKEN_FILE=/tmp/token CANDIDATE_JOB_DB_FILE=/tmp/jobs.sqlite; exec /usr/local/bin/candidate-main')
+          trap 'docker rm -f "$cid" >/dev/null' EXIT
+          timeout 15s docker exec "$cid" python3 -B -c 'import time,urllib.request; r=urllib.request.Request("http://127.0.0.1:3002/health",headers={"Authorization":"Bearer synthetic-ci-token-not-a-real-secret-0123456789"}); exec("for i in range(50):\n try:\n  assert urllib.request.urlopen(r,timeout=1).status==200; break\n except OSError: time.sleep(.1)\nelse: raise RuntimeError(\"candidate not ready\")")'
+          timeout 150s docker run --rm --pull=never --network "container:$cid" --read-only \
+            --cap-drop ALL --security-opt no-new-privileges \
+            --memory 512m --memory-swap 512m --pids-limit 64 --cpus 2 \
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,size=32m,mode=1777 \
+            --mount type=bind,source="$PWD/research/locked-mcp-http-contract.mjs",target=/tmp/locked-mcp-http-contract.mjs,readonly \
+            --entrypoint node firecrawl-locked-mcp:research /tmp/locked-mcp-http-contract.mjs --candidate
+      - name: Actual locked MCP client live source sample (separate network evidence)
+        id: live_mcp
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          net="fc-mcp-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          cid=""
+          cleanup() {
+            if [ -n "$cid" ]; then docker rm -f "$cid" >/dev/null || true; fi
+            docker network rm "$net" >/dev/null || true
+          }
+          docker network create --internal "$net" >/dev/null
+          trap cleanup EXIT
+          cid=$(docker create --pull=never --network "$net" --network-alias api --read-only \
+            --user 65532:65532 --cap-drop ALL --security-opt no-new-privileges \
+            --memory 1g --memory-swap 1g --pids-limit 64 --cpus 2 \
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777 \
+            --entrypoint sh firecrawl-rust-ocr-ci:review -ec 'umask 077; printf %s synthetic-ci-token-not-a-real-secret-0123456789 > /tmp/token; export CANDIDATE_TOKEN_FILE=/tmp/token CANDIDATE_JOB_DB_FILE=/tmp/jobs.sqlite CANDIDATE_NETWORK_MODE=internal-api; exec /usr/local/bin/candidate-main')
+          docker network connect bridge "$cid"
+          docker start "$cid" >/dev/null
+          timeout 15s docker exec "$cid" python3 -B -c 'import time,urllib.request; r=urllib.request.Request("http://127.0.0.1:3002/health",headers={"Authorization":"Bearer synthetic-ci-token-not-a-real-secret-0123456789"}); exec("for i in range(50):\n try:\n  assert urllib.request.urlopen(r,timeout=1).status==200; break\n except OSError: time.sleep(.1)\nelse: raise RuntimeError(\"candidate not ready\")")'
+          timeout 210s docker run --rm --pull=never --network "$net" --read-only \
+            --cap-drop ALL --security-opt no-new-privileges \
+            --memory 512m --memory-swap 512m --pids-limit 64 --cpus 2 \
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,size=32m,mode=1777 \
+            --mount type=bind,source="$PWD/research/locked-mcp-http-contract.mjs",target=/tmp/locked-mcp-http-contract.mjs,readonly \
+            --entrypoint node firecrawl-locked-mcp:research /tmp/locked-mcp-http-contract.mjs --candidate-network-live
+
+      - name: Actual default HTTP MCP image with file credential (separate evidence)
+        id: live_mcp_http
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          net="fc-mcp-http-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          candidate=""
+          mcp=""
+          keyfile="$(mktemp)"
+          cleanup() {
+            if [ -n "$mcp" ]; then docker rm -f "$mcp" >/dev/null || true; fi
+            if [ -n "$candidate" ]; then docker rm -f "$candidate" >/dev/null || true; fi
+            docker network rm "$net" >/dev/null || true
+            rm -f "$keyfile"
+          }
+          trap cleanup EXIT
+          # Synthetic CI fixture only; never read a production secret.
+          printf %s synthetic-ci-token-not-a-real-secret-0123456789 > "$keyfile"
+          chmod 0444 "$keyfile"
+          docker network create --internal "$net" >/dev/null
+          candidate=$(docker create --pull=never --network "$net" --network-alias api --read-only \
+            --user 65532:65532 --cap-drop ALL --security-opt no-new-privileges \
+            --memory 1g --memory-swap 1g --pids-limit 64 --cpus 2 \
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777 \
+            --mount "type=bind,source=$keyfile,target=/run/secrets/candidate-token,readonly" \
+            -e CANDIDATE_TOKEN_FILE=/run/secrets/candidate-token -e CANDIDATE_NETWORK_MODE=internal-api \
+            --entrypoint /usr/local/bin/candidate-main firecrawl-rust-ocr-ci:review)
+          docker network connect bridge "$candidate"
+          docker start "$candidate" >/dev/null
+          mcp=$(docker run -d --pull=never --network "$net" --network-alias mcp --read-only \
+            --cap-drop ALL --security-opt no-new-privileges \
+            --memory 512m --memory-swap 512m --pids-limit 64 --cpus 2 \
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,size=32m,mode=1777 --tmpfs /home/node \
+            --mount "type=bind,source=$keyfile,target=/run/secrets/candidate-token,readonly" \
+            -e FIRECRAWL_API_URL=http://api:3002 -e FIRECRAWL_API_KEY_FILE=/run/secrets/candidate-token \
+            -e FIRECRAWL_MCP_ALLOWED_HOSTS=mcp firecrawl-locked-mcp:research)
+          if docker inspect --format '{{json .Config.Env}}' "$mcp" | grep -F 'synthetic-ci-token-not-a-real-secret-0123456789'; then
+            echo "credential leaked into Docker Config.Env" >&2
+            exit 1
+          fi
+          test "$(docker network inspect --format '{{.Internal}}' "$net")" = true
+          test "$(docker inspect --format '{{len .NetworkSettings.Networks}}' "$mcp")" = 1
+          timeout 15s docker exec "$candidate" python3 -B -c 'import time,urllib.request; r=urllib.request.Request("http://127.0.0.1:3002/health",headers={"Authorization":"Bearer synthetic-ci-token-not-a-real-secret-0123456789"}); exec("for i in range(50):\n try:\n  assert urllib.request.urlopen(r,timeout=1).status==200; break\n except OSError: time.sleep(.1)\nelse: raise RuntimeError(\"candidate not ready\")")'
+          timeout 120s docker run --rm --pull=never --network "$net" --read-only \
+            --cap-drop ALL --security-opt no-new-privileges \
+            --memory 256m --memory-swap 256m --pids-limit 64 --cpus 1 \
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,size=16m,mode=1777 \
+            --mount type=bind,source="$PWD/research/verify-mcp-http-transport.mjs",target=/tmp/verify-mcp-http-transport.mjs,readonly \
+            --entrypoint node firecrawl-locked-mcp:research /tmp/verify-mcp-http-transport.mjs
+          # Verify the paired benchmark driver through the same actual MCP service.
+          timeout 135s docker exec -i "$mcp" node --input-type=module - candidate < research/verify-mcp-load.mjs
+
+      - name: Actual model proxy with private deterministic provider (separate evidence)
+        id: live_model_proxy
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          net="fc-model-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          candidate=""
+          proxy=""
+          mock=""
+          cleanup() {
+            for cid in "$candidate" "$proxy" "$mock"; do
+              if [ -n "$cid" ]; then docker rm -f "$cid" >/dev/null || true; fi
+            done
+            docker network rm "$net" >/dev/null || true
+          }
+          docker network create --internal "$net" >/dev/null
+          trap cleanup EXIT
+          mock=$(docker run -d --pull=never --network "$net" --network-alias host.docker.internal --read-only \
+            --cap-drop ALL --security-opt no-new-privileges --memory 128m --memory-swap 128m --pids-limit 32 --cpus 0.5 \
+            --mount type=bind,source="$PWD/research/verify-model-sidecar.mjs",target=/tmp/verify-model-sidecar.mjs,readonly \
+            --entrypoint node firecrawl-locked-mcp:research /tmp/verify-model-sidecar.mjs mock)
+          proxy=$(docker run -d --pull=never --network "$net" --network-alias llm-proxy --read-only \
+            -e PORT=11435 \
+            --cap-drop ALL --security-opt no-new-privileges --memory 128m --memory-swap 128m --pids-limit 32 --cpus 0.5 \
+            --mount type=bind,source="$PWD/llm/trim-proxy.mjs",target=/tmp/trim-proxy.mjs,readonly \
+            --entrypoint node firecrawl-locked-mcp:research /tmp/trim-proxy.mjs)
+          candidate=$(docker create --pull=never --network "$net" --network-alias api --read-only \
+            --user 65532:65532 --cap-drop ALL --security-opt no-new-privileges \
+            --memory 1g --memory-swap 1g --pids-limit 64 --cpus 2 \
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777 \
+            --entrypoint sh firecrawl-rust-ocr-ci:review -ec 'umask 077; printf %s synthetic-ci-token-not-a-real-secret-0123456789 > /tmp/token; export CANDIDATE_TOKEN_FILE=/tmp/token CANDIDATE_MODEL_NAME=fixture CANDIDATE_NETWORK_MODE=internal-api; exec /usr/local/bin/candidate-main')
+          docker network connect bridge "$candidate"
+          docker start "$candidate" >/dev/null
+          test "$(docker network inspect --format '{{.Internal}}' "$net")" = true
+          for cid in "$mock" "$proxy"; do
+            test "$(docker inspect --format '{{len .NetworkSettings.Networks}}' "$cid")" = 1
+            test "$(docker inspect --format '{{len .Mounts}}' "$cid")" = 1
+            test "$(docker inspect --format '{{len .HostConfig.PortBindings}}' "$cid")" = 0
+          done
+          timeout 100s docker exec "$mock" node /tmp/verify-model-sidecar.mjs verify
+
+      - name: Live public-source candidate sample (separate evidence)
+        id: live_sample
+        continue-on-error: true
+        run: |
+          timeout 210s docker run --rm --pull=never --network bridge --read-only \
+            --user 65532:65532 --cap-drop ALL --security-opt no-new-privileges \
+            --memory 1g --memory-swap 1g --pids-limit 64 --cpus 2 \
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777 \
+            --entrypoint python3 firecrawl-rust-ocr-ci:review -B /research/verify-candidate-process.py --live
+      - name: Live positive sitemap (separate evidence)
+        id: live_sitemap
+        continue-on-error: true
+        run: |
+          timeout 100s docker run --rm --pull=never --network bridge --read-only \
+            --user 65532:65532 --cap-drop ALL --security-opt no-new-privileges \
+            --memory 1g --memory-swap 1g --pids-limit 64 --cpus 2 \
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777 \
+            --entrypoint python3 firecrawl-rust-ocr-ci:review -B /research/verify-candidate-process.py --live-sitemap
+      - name: Live durable batch and bounded crawl (separate evidence)
+        id: live_jobs
+        continue-on-error: true
+        run: |
+          timeout 210s docker run --rm --pull=never --network bridge --read-only \
+            --user 65532:65532 --cap-drop ALL --security-opt no-new-privileges \
+            --memory 1g --memory-swap 1g --pids-limit 64 --cpus 2 \
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777 \
+            --entrypoint python3 firecrawl-rust-ocr-ci:review -B /research/verify-candidate-process.py --live-jobs
+      - name: Report external availability separately from offline gate
+        if: always()
+        run: |
+          {
+            echo 'Live public-source sample outcome = ${{ steps.live_sample.outcome }} (not offline acceptance)'
+            echo 'Live positive sitemap outcome = ${{ steps.live_sitemap.outcome }} (not offline acceptance)'
+            echo 'Live durable jobs outcome = ${{ steps.live_jobs.outcome }} (not offline acceptance)'
+            echo 'Live actual HTTP MCP file-credential outcome = ${{ steps.live_mcp_http.outcome }} (not offline acceptance)'
+            echo 'Live locked MCP outcome = ${{ steps.live_mcp.outcome }} (not offline acceptance)'
+            echo 'Actual model proxy fixture outcome = ${{ steps.live_model_proxy.outcome }} (not live model acceptance)'
+            echo 'Live isolated PDF sidecar outcome = ${{ steps.live_pdf.outcome }} (not offline acceptance)'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  durable-job-store:
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout research
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Test standalone embedded SQLite research crate
+        run: |
+          rustc --version
+          cargo test --locked --manifest-path research/job-store/Cargo.toml
+          cargo tree --manifest-path research/job-store/Cargo.toml --locked
+
+  gate:
+    name: gate (rust-research-regression)
+    if: always()
+    needs: [changes, rust-table-fixture, durable-job-store]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every job to succeed or be skipped by the path filter
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          for result in $RESULTS; do
+            case "$result" in
+              success|skipped) ;;
+              *) echo "::error::A job in this workflow ended with: $result"; exit 1 ;;
+            esac
+          done

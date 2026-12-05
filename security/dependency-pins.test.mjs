@@ -24,8 +24,9 @@ test('public MCP allows only the Docker internal gateway hostname (no wildcard)'
 });
 
 test('public gateway and MCP runtime strip unused vulnerable npm CLI and pin patched Alpine image', () => {
+  assert.match(dockerfile, /^FROM node:26\.14\.0-alpine3\.23@sha256:b8c56f4bf34a261b6f580d6b0bc56cee3bd0271208a8457935d47d5778b411cc$/m);
+  assert.match(gatewayDockerfile, /^FROM node:26.13.1-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5$/m);
   for (const source of [dockerfile, gatewayDockerfile]) {
-    assert.match(source, /^FROM node:26.13.1-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5$/m);
     assert.match(source, /apk upgrade --no-cache/);
     assert.match(source, /rm -rf \/usr\/local\/lib\/node_modules\/npm/);
     assert.match(source, /test ! -e \/usr\/local\/lib\/node_modules\/npm/);
@@ -34,7 +35,7 @@ test('public gateway and MCP runtime strip unused vulnerable npm CLI and pin pat
 });
 
 test('Redis runtime uses patched zlib without exposing wrapper secrets to Docker build', () => {
-  assert.match(redisDockerfile, /^FROM redis:8\.10\.3-alpine@sha256:7958cfbb9d152f87dadfbc89f1b0b15938f0b81ff8982feb327476f4911935c3$/m);
+  assert.match(redisDockerfile, /^FROM redis:8\.12\.0-alpine@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483$/m);
   assert.match(redisDockerfile, /apk upgrade --no-cache zlib/);
   assert.match(redisDockerfile, /grep -qvFx 'zlib-1\.3\.2-r0'/);
   const redisService = composeLocal.split('\n  redis:')[1]?.split('\n  rabbitmq:')[0];
@@ -56,10 +57,10 @@ test('public MCP installs only patched Zod 4 without a vulnerable nested v3 copy
 
 test('MCP and HTTP transports are locked above disclosed redirect, SSRF and isolation CVEs', () => {
   const fixed = {
-    '@modelcontextprotocol/client': '2.3.0',
-    '@modelcontextprotocol/core': '2.3.0',
+    '@modelcontextprotocol/client': '2.4.0',
+    '@modelcontextprotocol/core': '2.4.0',
     '@modelcontextprotocol/sdk': '1.32.0',
-    '@modelcontextprotocol/server': '2.3.0',
+    '@modelcontextprotocol/server': '2.4.0',
     'follow-redirects': '1.16.2',
     'axios': '1.20.0',
   };
@@ -67,7 +68,7 @@ test('MCP and HTTP transports are locked above disclosed redirect, SSRF and isol
     assert.equal(manifest.overrides?.[name], version, `${name} must be constrained in the manifest`);
     const resolved = lock.packages?.[`node_modules/${name}`];
     if (!resolved) {
-      // firecrawl-mcp 3.36.x no longer brings in these optional MCP packages.
+      // The current firecrawl-mcp release does not install these optional MCP packages.
       // Keep the patched override for any future reintroduction, while requiring
       // core/server and all HTTP transport packages to be installed and checked.
       assert.ok(['@modelcontextprotocol/client', '@modelcontextprotocol/sdk'].includes(name),
@@ -147,8 +148,9 @@ test('MCP rollout requires a verified image ID, recent zero-high Scout scan and 
   // The Alpine-based one-service refreshes pass the same reviewed VEX and accept only its author.
   for (const name of ['refresh-node-helpers', 'refresh-public-gateway', 'refresh-node-runtime', 'refresh-ephemeral']) {
     const refresh = read(`security/${name}.ps1`);
-    assert.equal((refresh.match(/scout cves /g) || []).length, 1, name);
-    assert.match(refresh, /scout cves --only-severity critical,high --only-fixed --exit-code --vex-location \(Join-Path \$PSScriptRoot 'vex\/firecrawl-mcp\.openvex\.json'\) --vex-author 'firecrawl-local-mcp maintainers' /, name);
+    const expectedScans = 1;
+    assert.equal((refresh.match(/scout cves /g) || []).length, expectedScans, name);
+    assert.equal((refresh.match(/scout cves --only-severity critical,high --only-fixed --exit-code --vex-location \(Join-Path \$PSScriptRoot 'vex\/firecrawl-mcp\.openvex\.json'\) --vex-author 'firecrawl-local-mcp maintainers' /g) || []).length, expectedScans, name);
   }
   assert.match(staged, /if \(\$null -ne \$RawText\)/);
   assert.match(staged, /image_id = \$Id/);
@@ -168,7 +170,7 @@ test('MCP rollout requires a verified image ID, recent zero-high Scout scan and 
 test('temporary Firecrawl API security build is narrow and pinned', () => {
   assert.match(composeLocal, /context:\s+apps\/api/);
   assert.match(composeLocal, /firecrawl-api-runtime-hotfix\.Dockerfile/);
-  assert.match(firecrawlApiHotfix, /^FROM golang:1.27.4@sha256:(?:5e8afd493a7124a8586e134d9b532731161d4b9becf9dee5a5956b107426f93d|205c7636d74e0ffbe3d007162df7d74f859f5a8c8322dfb9f907977686c126cf) AS go-build$/m);
+  assert.match(firecrawlApiHotfix, /^FROM golang:1\.27\.4@sha256:6c84d962396dfb090cedb41e7ec9e9f979888641bb159a317a2bcb11c4f99bd5 AS go-build$/m);
   assert.match(firecrawlApiHotfix, /ENV GOTOOLCHAIN=local/);
   assert.match(firecrawlApiHotfix, /go1\.26\.10\.linux-/);
   assert.match(firecrawlApiHotfix, /ccfe7ae822d2c2f41f4fe7c956199967a4dac22d0ee0d2b2bfdb440aab3b20c5/);
@@ -187,7 +189,7 @@ test('temporary Firecrawl API security build is narrow and pinned', () => {
   assert.match(firecrawlApiHotfix, /minor === 26 && patch >= 10/);
   assert.match(firecrawlApiHotfix, /FROM runtime AS final/);
   assert.match(firecrawlApiHotfix, /GO_RUNTIME_MODULES\.txt/);
-  assert.match(firecrawlApiHotfix, /FROM node:22.23.5-slim@sha256:e9f565d32859f0cbfb52125eafe8be39390f24dac302dc3cdf566e8ba3ab21ee AS runtime-base/);
+  assert.match(firecrawlApiHotfix, /FROM node:22\.23\.5-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS runtime-base/);
   assert.match(firecrawlApiHotfix, /pnpm install --frozen-lockfile/);
   assert.match(firecrawlApiHotfix, /proxy-addr@>=2\.0\.0 <2\.0\.8/);
   assert.match(firecrawlApiHotfix, /source-map-js@>=1\.0\.0 <1\.2\.2/);

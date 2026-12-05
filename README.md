@@ -331,7 +331,7 @@ The host-level `mcp-cloudflared` container provides the shared tunnel and reache
   Anything else returns 404.
 - Deployment identifiers are local-only and must stay out of Git. `fc.ps1` removes any legacy `GATEWAY_SECRET` entry from the ignored `public/gateway.env` during startup.
 - Gateway: the upstream Firecrawl surface is limited to scrape/map/search/crawl/check_crawl_status; `firecrawl_parse` is blocked because it can read arbitrary local files in this mode. The gateway additionally injects the bounded local `firecrawl_browser_*` tools and dispatches them only to the isolated browser sidecar. Firecrawl scrape/crawl requests asking for screenshot, branding, audio, or upstream browser `actions` are still rejected. The gateway defaults to 120 requests/min per caller IP (`RATE_PER_MIN`) with a 256 KB request cap.
-- Server instructions: the gateway replaces the MCP `initialize` instructions with `public/gateway/instructions.md`
+- Server instructions: the gateway replaces the MCP `initialize` and `server/discover` instructions with `public/gateway/instructions.md`
   (read on every connect, no restart needed). ChatGPT picks them up when the connector is refreshed ("Uppdatera").
   Keep it in line with the `firecrawl-mcp` core skill.
 - Verify end to end: `node public/selftest.mjs (.\fc.ps1 url)`; watch traffic: `.\fc.ps1 logs`.
@@ -347,19 +347,18 @@ reachable on the internal Docker network. `SEARXNG_SECRET` is DPAPI-protected on
 client), JSON output on.
 
 Why: without it Firecrawl searched DuckDuckGo directly, which answers this home IP with CAPTCHAs, so searches often came
-back empty (for example "Spotify Premium Family pris Sverige"). Engines in use: Google, Startpage and Bing (see routing
+back empty (for example "Spotify Premium Family pris Sverige"). Engines in use: Google, Google CSE and Brave (see routing
 below); Mojeek (JavaScript challenge), DuckDuckGo (CAPTCHA) and Yahoo (parsing errors) are off. SearXNG suspends an
 engine for a while when it gets blocked (Google: CAPTCHA, suspended for an hour), which is why there is a fallback. Verified 2026-09-16: two bursts of 15 searches,
 30/30 with results, average ~1 s. Firecrawl still falls back to DuckDuckGo when SearXNG returns nothing, but a SearXNG
 error makes the search return empty, so check `docker logs firecrawl-searxng-1` if searches stop working.
 Search routing and relevance: `searxng/lang-proxy.mjs` (service `searxng-proxy`, `SEARXNG_ENDPOINT=http://searxng-proxy:8081`)
-sits in front of SearXNG. Firecrawl sends one language (default `en`) for all engines, but tests 2026-09-16 (7 mixed
-Swedish/English queries per engine and language) showed the engines need different ones: Google and Startpage are on
-topic with `all` and return UK junk with `en-GB`; Bing returns unrelated pages with `en`, is mostly on topic with
-`en-GB`, and matches only part of the query with `all`/`sv-SE`. So the proxy asks Google + Startpage with `all` first
-and adds Bing with `en-GB` only when that gives fewer than 5 hits (env `PRIMARY_ENGINES`, `PRIMARY_LANG`,
-`FALLBACK_ENGINES`, `FALLBACK_LANG`, `MIN_RESULTS`). A language other than `en`/`en-US` is passed through unchanged.
-Afterwards 8/8 mixed queries through Firecrawl were on topic, and the fallback was checked with the primary engines failing.
+sits in front of SearXNG. It asks Google + Google CSE with language `all` first and adds Brave only when that gives
+fewer than 5 hits (env `PRIMARY_ENGINES`, `PRIMARY_LANG`, `FALLBACK_ENGINES`, `FALLBACK_LANG`, `MIN_RESULTS`). A
+language other than `en`/`en-US` is passed through unchanged. Tested 2026-11-30: Google CSE was on topic for 7/7 mixed
+Swedish/English queries, Google answered 403, Brave was on topic but rate-limited after one search, and Bing was mostly
+off topic. Startpage is inactive in SearXNG because it requires a captcha, and SearXNG ignores unknown engine names
+silently: check `/config` after a SearXNG update. Google CSE is an unofficial interface and can stop working.
 The proxy also handles `site:` filters: Firecrawl turns `includeDomains`/`excludeDomains` into `site:x`/`-site:x`, and
 the engines ignore the `site:` operator via SearXNG and return unrelated pages (a ChatGPT query `site:elgiganten.se Acer laptop`
 + `includeDomains` returned only dictionary pages). The proxy replaces `site:x` with the plain word `x`, drops
@@ -395,7 +394,9 @@ Optional Gemini uses a Windows DPAPI secret instead of an environment variable. 
 
 On `.\fc.ps1 up`, the host decrypts the DPAPI blob in memory and streams the key into the `llm-proxy` container at `/run/firecrawl-secrets/gemini_api_key`. The key value is tmpfs-backed, is not a Docker environment variable, is absent from container `.Config.Env`, and disappears with the container; Docker metadata can still reveal the tmpfs mount path itself. Use `.\fc.ps1 import-gemini` to refresh an already-running proxy after rotating the key. The proxy reads the secret file on demand, so no process restart is needed after import.
 
-When the runtime secret is present, `llm-proxy` sends `/v1/responses` calls (query, json and summary all use them) to Gemini's OpenAI-compatible endpoint (`GEMINI_MODEL`, default `gemini-3.5-flash-lite`), with up to 60k characters of page text. Any Gemini failure (rate limit, quota, rejected schema, timeout) falls back to the local model; after a 429 Gemini is skipped for 60 s. Page text and prompts then go to Google. Setting Gemini through Firecrawl's own `GOOGLE_GENERATIVE_AI_API_KEY` does not work here because its query path uses a different provider/model flow. `docker logs firecrawl-llm-proxy-1` shows `gemini ok` or `gemini failed, using local model` without logging the API key.
+When the runtime secret is present, `llm-proxy` sends `/v1/responses` calls (query, json and summary all use them) to Gemini's OpenAI-compatible endpoint (`GEMINI_MODEL`, default `gemini-3.5-flash-lite`), with up to 60k characters of page text. The Rust API refuses longer pages with `MODEL_EXTRACTION_FAILED (HTTP 413)` instead of cutting them, and the proxy refuses pages above the local model's context (about 21k characters) when Gemini is unavailable, which surfaces as HTTP 502. Any Gemini failure (rate limit, quota, rejected schema, timeout) falls back to the local model; after a 429 Gemini is skipped for 60 s. Page text and prompts then go to Google. Setting Gemini through Firecrawl's own `GOOGLE_GENERATIVE_AI_API_KEY` does not work here because its query path uses a different provider/model flow. `docker logs firecrawl-llm-proxy-1` shows `gemini ok` or `gemini failed, using local model` without logging the API key.
+
+For usage accounting, the same Docker logs contain fixed-schema `llm_usage` JSON events: `provider`, `outcome`, `fallback`. Count `attempt` per provider; terminal outcomes distinguish completed/incomplete/failed Gemini responses, rate limits, and Ollama HTTP completion/errors/abort. A completed Ollama HTTP response does not certify the generated content. `fallback: true` means an attempted Gemini call failed before the Ollama generation attempt; direct local calls and skipped Gemini calls are not marked fallback. No prompts, URLs, model-supplied identifiers, response text, credentials or token counts are recorded in these usage events. Historical coverage is limited to retained Docker logs; a process interruption may leave attempts without terminal events. No new persistent store or exposed endpoint.
 
 Benchmark: `llm/run-benchmark.ps1` (switches `MODEL_NAME`, scores 4 pages against ground truth, restores the setting).
 
@@ -450,3 +451,11 @@ The existing `public-proxy` profile starts an independent `camofox-research-prox
 The Playwright proxy router additionally recognizes HTTP 200 Cloudflare challenges and (only for 5e.tools) an unrendered `Loading...` shell. The default public research hostname set becomes `curemydisease.com,5e.tools`; an explicit `FIRECRAWL_PUBLIC_PROXY_HOSTS` setting can still override this. Both read paths are public-web-only and respect DNS/private-network restrictions.
 
 Validate after deployment with a content-bearing public page, then the D&D adventure URL. A 200 response, a blank snapshot or a Cloudflare challenge is not proof of successful extraction. Readiness and CI tests must pass before declaring success. Roll back the gateway/Camofox services if the direct path regresses; IR itself is not modified by this feature.
+
+### Local MCP usage metrics
+
+The protected public gateway and local stdio proxy each expose a read-only `tool_usage(days=7, limit=50, tool=...)` report. Counts accepted individual MCP calls, fixed failure categories and approximate histogram p50/p95 upper bounds; includes allowed tools without observed calls. Scope is identified in `source_scope`; do not add the same call twice or assume direct HTTP/API calls are included. Metrics cover proxy round trips (including upstream time), not actual crawl coverage or background job completion. Public metadata persists in the dedicated `firecrawl-tool-usage` volume; the local stdio proxy uses a local user directory. Retention is 30 UTC days, capped at 2 MiB per day; capacity/read gaps are explicit. Buffers flush after five seconds/128 calls, report or normal exit; a crash may lose pending events. Raw URLs, arguments, response contents, request IDs, auth headers, cookies and free-form errors are never written. Set `FIRECRAWL_MCP_TOOL_USAGE=off` in the applicable process to disable recording. No changes to scraping engine, proxy routing, auth or SSRF policy.
+
+### Scoped refresh rollback images
+
+For stateless gateway, search and Node helpers, reserve the exact previous image if Docker still has it before staging a replacement. If it is genuinely absent, report that fast rollback is unavailable and proceed with the reviewed candidate; do not reconstruct a missing image or export a running container. Inventory failure, identity mismatch or a retained tag changing unexpectedly remains blocking. Preserve source/Compose configuration and secrets; a rollback image alone is not a snapshot of bind-mounted code. Recover from a known reviewed revision when necessary. All candidate scans, unrelated-container checks and post-deploy readiness tests remain mandatory. Stateful Redis/RabbitMQ/PostgreSQL procedures retain their strict image, backup, volume and migration guards. Staged API/browser procedures retain their existing workload-specific checks. No image or volume is deleted by this policy.

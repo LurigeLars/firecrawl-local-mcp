@@ -1,16 +1,29 @@
+# Docker Desktop may report a Windows bind as its Linux VM alias.
+# Accept only the exact normalized reviewed host path, never a substring match.
+function ConvertTo-FirecrawlGatewayBindPath {
+    param([Parameter(Mandatory)][string]$Path)
+    $Value = $Path.Replace('\','/')
+    if ($Value -match '^/run/desktop/mnt/host/([a-zA-Z])/(.+)$') {
+        $Value = $Matches[1] + ':/' + $Matches[2]
+    }
+    if ($Value -notmatch '^[a-zA-Z]:/.+' -or $Value -match '(?:^|/)\.\.?(?:/|$)') {
+        throw 'Unexpected gateway host bind path.'
+    }
+    return $Value.TrimEnd('/').ToLowerInvariant()
+}
+
 # Secure one-service promotion for the public Firecrawl gateway.
 # Secrets stay in Docker's env_file and Cloudflare Access; never print their values.
 function Invoke-FirecrawlPublicGatewayRefresh {
     param(
         [Parameter(Mandatory)][string[]]$ComposeArguments,
-        [Parameter(Mandatory)][string]$ProjectRoot
+        [Parameter(Mandatory)][string]$ProjectRoot,
+        [switch]$RustMode
     )
     $Container = 'firecrawl-gateway-1'
     $TargetImage = 'firecrawl-gateway:local'
     $Unrelated = [ordered]@{}
-    foreach ($Name in @('firecrawl-api-1','firecrawl-redis-1','firecrawl-rabbitmq-1',
-                        'firecrawl-nuq-postgres-1','firecrawl-searxng-1','firecrawl-searxng-proxy-1',
-                        'firecrawl-mcp-1')) {
+    foreach ($Name in (@('firecrawl-api-1','firecrawl-searxng-1','firecrawl-searxng-proxy-1','firecrawl-mcp-1') + @(Get-FirecrawlQueueGuardContainers -RustMode:$RustMode))) {
         $Id = (& docker inspect --format '{{.Id}}' $Name)
         if ($LASTEXITCODE -ne 0 -or [string]$Id -cnotmatch '^[a-f0-9]{64}$') {
             throw "Unrelated service unavailable: $Name"
@@ -42,6 +55,18 @@ function Invoke-FirecrawlPublicGatewayRefresh {
     if ($EnvProperties.Count -lt 5) { throw 'Expected gateway env configuration missing.' }
     foreach ($Property in $EnvProperties) {
         $Key = [string]$Property.Name
+        # The sole authorized change is the addition of the metadata-only report.
+        # Preserve all other tools, credential values, upstream and policy settings.
+        if ($Key -ceq 'ALLOWED_TOOLS' -and $RunningEnv.ContainsKey($Key)) {
+            $Before = @(([string]$RunningEnv[$Key]).Split(','))
+            $After = @(([string]$Property.Value).Split(','))
+            if ('tool_usage' -cnotin $Before -and
+                $After.Count -eq ($Before.Count + 1) -and
+                @($After | Where-Object { $_ -ceq 'tool_usage' }).Count -eq 1 -and
+                ((@($After | Where-Object { $_ -cne 'tool_usage' }) -join ',') -ceq ($Before -join ','))) {
+                continue
+            }
+        }
         if (-not $RunningEnv.ContainsKey($Key) -or
             [string]$RunningEnv[$Key] -cne [string]$Property.Value) {
             # Key names only. Neither secret values nor JSON contents are logged.
@@ -49,9 +74,11 @@ function Invoke-FirecrawlPublicGatewayRefresh {
         }
     }
     $ExistingBind = (& docker inspect --format '{{range .Mounts}}{{if eq .Destination "/app"}}{{.Source}}{{end}}{{end}}' $Container)
-    if ($LASTEXITCODE -ne 0 -or [string]$ExistingBind -notlike '*firecrawl-local*public*gateway') {
+    $ExpectedBind = ConvertTo-FirecrawlGatewayBindPath -Path (Join-Path $ProjectRoot 'public\gateway')
+    if ($LASTEXITCODE -ne 0 -or (ConvertTo-FirecrawlGatewayBindPath -Path ([string]$ExistingBind)) -cne $ExpectedBind) {
         throw 'Existing gateway source bind does not match the reviewed location.'
     }
+    $Rollback = Save-FirecrawlRollbackImage -Container $Container -BaselineId $OldId -Repository 'firecrawl-gateway' -AllowMissing
     & docker @ComposeArguments build gateway
     if ($LASTEXITCODE -ne 0) { throw 'Gateway image build failed; existing gateway remains untouched.' }
     $CandidateId = (& docker image inspect --format '{{.Id}}' $TargetImage)
@@ -64,7 +91,7 @@ function Invoke-FirecrawlPublicGatewayRefresh {
     if ($LASTEXITCODE -ne 0 -or [string]$AfterScan -cne [string]$CandidateId) {
         throw 'Gateway candidate identity changed after scan.'
     }
-    $Rollback = Save-FirecrawlRollbackImage -Container $Container -BaselineId $OldId -Repository 'firecrawl-gateway'
+    Assert-FirecrawlRollbackImage -Container $Container -BaselineId $OldId -RollbackTag $Rollback -RollbackId $OldId
     & docker @ComposeArguments up -d --no-deps --no-build --force-recreate gateway
     if ($LASTEXITCODE -ne 0) { throw 'Public gateway scoped deploy failed.' }
     $NewImage = (& docker inspect --format '{{.Image}}' $Container)
@@ -72,7 +99,7 @@ function Invoke-FirecrawlPublicGatewayRefresh {
         throw 'Public gateway did not start reviewed candidate.'
     }
     $ActualBind = (& docker inspect --format '{{range .Mounts}}{{if eq .Destination "/app"}}{{.Source}}{{end}}{{end}}' $Container)
-    if ($LASTEXITCODE -ne 0 -or [string]$ActualBind -cne [string]$ExistingBind) {
+    if ($LASTEXITCODE -ne 0 -or (ConvertTo-FirecrawlGatewayBindPath -Path ([string]$ActualBind)) -cne $ExpectedBind) {
         throw 'Public gateway source mount changed during update.'
     }
     foreach ($Name in $Unrelated.Keys) {
@@ -90,5 +117,6 @@ function Invoke-FirecrawlPublicGatewayRefresh {
         Start-Sleep -Seconds 3
     }
     if (-not $SmokePassed) { throw 'Public gateway Access/OAuth self-test failed.' }
-    "PUBLIC_GATEWAY_REFRESH_OK image=$CandidateId rollback=$Rollback cloudflare_access_selftest=pass unrelated_container_ids_unchanged=true"
+    $Retention = Release-FirecrawlRollbackImage -RollbackTag $Rollback -RollbackId $OldId
+    "PUBLIC_GATEWAY_REFRESH_OK image=$CandidateId rollback=$Retention cloudflare_access_selftest=pass unrelated_container_ids_unchanged=true"
 }

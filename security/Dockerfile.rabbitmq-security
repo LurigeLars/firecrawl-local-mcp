@@ -1,4 +1,8 @@
 # Temporary candidate for #221; remove when the official image includes these fixes.
 # No live broker or data-volume changes; review and scan before promotion.
-FROM rabbitmq:4.4.1-management-alpine@sha256:2b47b1aa05ec7e373950ad2e9200e9f95a9da7039c8d22c19dbf5a59101362c4
-RUN apk add --no-cache zlib=1.4-r0 openssl=3.5.9-r1 libcrypto3=3.5.9-r1 libssl3=3.5.9-r1
+FROM rabbitmq:4.4.1-management-alpine@sha256:74a59d9520d8b80f11871ba942e8a63645050b6500b5b74c22475c91ac4ad089
+# Use the fixed versions from Alpine v3.24/main. The base already carries
+# the v3.24 musl fix at 1.2.6-r3.
+RUN apk add --no-cache \
+        zlib=1.4-r0 openssl=3.5.10-r0 libcrypto3=3.5.10-r0 libssl3=3.5.10-r0 \
+        busybox=1.37.0-r32 busybox-binsh=1.37.0-r32 ssl_client=1.37.0-r32

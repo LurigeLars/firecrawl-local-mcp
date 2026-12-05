@@ -1,6 +1,9 @@
 # Manage the local Firecrawl stack.  Usage: .\fc.ps1 up | redeploy | build-mcp | redeploy-mcp | sync-upstream | down | status | logs | test | url | recover | repair-postgres-auth | import-gemini
 # The public ChatGPT gateway (compose.public.yaml) is included when public/gateway.env exists; the shared tunnel is managed separately.
-param([ValidateSet('refresh-redis', 'refresh-rabbitmq', 'refresh-searxng', 'refresh-search-proxy', 'refresh-gateway', 'refresh-playwright-router', 'refresh-llm-proxy', 'migrate-nuq-postgres', 'up', 'redeploy', 'build-mcp', 'redeploy-mcp', 'stage-api', 'deploy-api', 'maintain-stateless', 'stage-playwright', 'stage-browser', 'stage-proxy', 'deploy-playwright', 'deploy-browser', 'deploy-proxy', 'sync-upstream', 'down', 'status', 'logs', 'test', 'url', 'recover', 'repair-postgres-auth', 'import-gemini')][string]$Action = 'status', [string]$Service = '')
+param([ValidateSet('refresh-redis', 'refresh-rabbitmq', 'refresh-searxng', 'refresh-search-proxy', 'refresh-gateway', 'refresh-playwright-router', 'refresh-llm-proxy', 'refresh-camofox-research', 'migrate-nuq-postgres', 'up', 'redeploy', 'build-mcp', 'redeploy-mcp', 'stage-api', 'deploy-api', 'maintain-stateless', 'stage-playwright', 'stage-browser', 'stage-proxy', 'deploy-playwright', 'deploy-browser', 'deploy-proxy', 'sync-upstream', 'down', 'status', 'logs', 'test', 'url', 'recover', 'repair-postgres-auth', 'import-gemini', 'rust-promote', 'rust-rollback', 'rust-deploy-document', 'rust-deploy-api')][string]$Action = 'status', [string]$Service = '', [string]$AcceptedRevision = '', [string]$ApiDigest = '', [string]$DocumentDigest = '', [string]$McpDigest = '', [string]$CamofoxDigest = '', [switch]$AllowMissingCamofoxRollback)
+
+# Explicit local-operator recovery only; remote reviewed maintenance never passes this switch.
+if ($AllowMissingCamofoxRollback -and $Action -cne 'refresh-camofox-research') { throw 'AllowMissingCamofoxRollback is only valid for refresh-camofox-research.' }
 
 $root = $PSScriptRoot
 # Stamped into image labels (compose x-image-revision) so Docker-MCP's audit can spot stale images.
@@ -14,8 +17,24 @@ $env:SOURCE_REVISION = if (-not (git -C $root status --porcelain 2>$null)) { git
 . (Join-Path $root "security\refresh-searxng.ps1")
 . (Join-Path $root "security\refresh-node-helpers.ps1")
 . (Join-Path $root "security\refresh-node-runtime.ps1")
+. (Join-Path $root "security\refresh-camofox-research.ps1")
 . (Join-Path $root "security\refresh-public-gateway.ps1")
 if (-not $env:LOCALAPPDATA) { throw 'LOCALAPPDATA is required.' }
+
+# Serialize reviewed launcher mutations with promotion/rollback, including
+# host maintenance runner calls. The file is never deleted; its exclusive
+# handle is released on exit (including exceptions/process termination).
+function Enter-FirecrawlActionLock([string]$StateRoot) {
+    $null=New-Item -ItemType Directory -Force -Path $StateRoot -ErrorAction Stop
+    try {
+        return [IO.File]::Open((Join-Path $StateRoot 'launcher-action.lck'),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+    } catch { throw 'Another reviewed Firecrawl action holds the launcher lock; retry after it exits.' }
+}
+$ActionLock=$null
+if ($Action -notin @('status','logs','url')) {
+    $ActionLock=Enter-FirecrawlActionLock (Join-Path $env:LOCALAPPDATA 'FirecrawlLocal')
+}
+try {
 $GeminiDpapiPath = Join-Path $env:LOCALAPPDATA "FirecrawlLocal\secrets\gemini_api_key.dpapi"
 $PostgresDpapiPath = Join-Path $env:LOCALAPPDATA "FirecrawlLocal\secrets\postgres_password.dpapi"
 $SearxngDpapiPath = Join-Path $env:LOCALAPPDATA "FirecrawlLocal\secrets\searxng_secret.dpapi"
@@ -38,6 +57,65 @@ $compose += @(
     '--env-file', "$root\compose.defaults.env",
     '--env-file', "$root\.env"
 )
+
+# Until a reviewed mode-aware launcher exists, legacy actions must not
+# recreate or remove a Rust production service, including when it is stopped.
+# A future transition procedure must acquire this persistent marker BEFORE
+# removing the old API, and retain it until explicit rollback is verified.
+function Assert-LegacyEngineAction {
+    param([string]$ActionName, [string]$StateRoot)
+    if ($ActionName -in @('status','logs','url')) { return }
+    $marker = Join-Path $StateRoot 'rust-transition.lock'
+    if (Test-Path -LiteralPath $marker -ErrorAction Stop) {
+        throw 'Rust transition guard active; legacy launcher action refused.'
+    }
+    $api = 'firecrawl-api-1'
+    $found = @(& docker container ls --all --filter "name=^/$api$" --format '{{.Names}}')
+    if ($LASTEXITCODE -ne 0 -or $found.Count -gt 1 -or ($found.Count -eq 1 -and $found[0] -cne $api)) {
+        throw 'Cannot verify production API identity; legacy launcher action refused.'
+    }
+    if ($found.Count -eq 0) { return }
+    $shape = @(& docker inspect --format '{{.Config.Image}}|{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "com.docker.compose.service"}}|{{range .Mounts}}{{if eq .Destination "/var/lib/research"}}rust-jobs{{end}}{{end}}' $api)
+    if ($LASTEXITCODE -ne 0 -or $shape.Count -ne 1 -or
+        $shape[0] -cnotin @('firecrawl-api|firecrawl|api|','firecrawl-api:latest|firecrawl|api|')) {
+        throw 'Production API is not the reviewed legacy service; legacy launcher action refused.'
+    }
+}
+
+# Active Rust is an explicit state, never inferred solely from a container
+# name. A pending/invalid marker continues to block every legacy mutation.
+function Get-RustMaintenanceMode {
+    param([string]$ActionName,[string]$ServiceName,[string]$StateRoot)
+    $marker = Join-Path $StateRoot 'rust-transition.lock'
+    if (-not (Test-Path -LiteralPath $marker -PathType Leaf -ErrorAction Stop)) { return $false }
+    if ((Get-Content -LiteralPath $marker -Raw -ErrorAction Stop).Trim() -cne 'rust-active-v1') { return $false }
+    $format = '{{.Config.Image}}|{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "com.docker.compose.service"}}|{{.State.Running}}|{{range .Mounts}}{{if eq .Destination "/var/lib/research"}}{{.Name}}:{{.RW}}{{end}}{{end}}'
+    $shape = @(& docker inspect --format $format 'firecrawl-api-1' 2>$null)
+    if ($LASTEXITCODE -ne 0 -or $shape.Count -ne 1 -or
+        $shape[0] -cne 'firecrawl-rust-api:local|firecrawl|api|true|firecrawl_rust-jobs:true') {
+        throw 'Active Rust production identity unavailable; maintenance refused.'
+    }
+    $allowed = @('status','logs','url','recover','import-gemini','refresh-searxng','refresh-search-proxy',
+        'refresh-gateway','refresh-playwright-router','refresh-llm-proxy','refresh-camofox-research','build-mcp','redeploy-mcp',
+        'stage-playwright','stage-browser','stage-proxy','deploy-playwright','deploy-browser','deploy-proxy','rust-deploy-document','rust-deploy-api')
+    if ($ActionName -in $allowed) { return $true }
+    if ($ActionName -eq 'maintain-stateless' -and $ServiceName -cin @('mcp','playwright-service','browser-session-service','playwright-public-proxy-service')) { return $true }
+    throw 'Action is not reviewed for active Rust; maintenance refused.'
+}
+$TransitionAction = $Action -in @('rust-promote','rust-rollback')
+$RustMode = $false
+if ($TransitionAction) {
+    if (-not $public -or -not $PublicProxyConfigured) { throw 'Reviewed Rust production profiles unavailable.' }
+    . (Join-Path $root 'research\rust-transition.ps1')
+} else {
+    $RustMode = Get-RustMaintenanceMode -ActionName $Action -ServiceName $Service -StateRoot (Join-Path $env:LOCALAPPDATA 'FirecrawlLocal')
+    if ($RustMode) {
+        if (-not $public -or -not $PublicProxyConfigured) { throw 'Reviewed Rust production profiles are unavailable.' }
+        $compose += @('-f',"$root\research\compose.rust-production-plan.yaml")
+    } else {
+        Assert-LegacyEngineAction -ActionName $Action -StateRoot (Join-Path $env:LOCALAPPDATA 'FirecrawlLocal')
+    }
+}
 
 function Assert-UpstreamFirecrawlPin([switch]$AllowHeadMismatch) {
     $pinPath = Join-Path $root "upstream\firecrawl.json"
@@ -370,59 +448,49 @@ function Test-LegacyGeminiKey {
     return -not [string]::IsNullOrWhiteSpace($value)
 }
 
-function Import-ServiceRuntimeSecrets {
-    $postgres = Get-DpapiSecretValue -Path $PostgresDpapiPath -Label "PostgreSQL"
+function Import-SearchRuntimeSecret {
     $searxng = Get-DpapiSecretValue -Path $SearxngDpapiPath -Label "SearXNG"
-
     try {
-        foreach ($service in @("api", "nuq-postgres")) {
-            $serviceId = (& docker @compose ps -q $service).Trim()
-            if (-not $serviceId) {
-                throw "$service is not running; cannot restore PostgreSQL runtime secret."
-            }
-
-            $secretArgs = $compose + @(
-                "exec", "-T", $service,
-                "sh", "-c",
-                "umask 077; cat > /run/firecrawl-secrets/postgres_password"
-            )
-            $secretExit = Invoke-DockerWithExactStdin -InputText $postgres -Arguments $secretArgs
-            if ($secretExit -ne 0) {
-                throw "PostgreSQL runtime secret import failed for $service."
-            }
-        }
-
         $searxngId = (& docker @compose ps -q searxng).Trim()
-        if (-not $searxngId) {
-            throw 'searxng is not running; cannot restore SearXNG runtime secret.'
-        }
-
+        if (-not $searxngId) { throw 'searxng is not running; cannot restore SearXNG runtime secret.' }
         $searxArgs = $compose + @(
             "exec", "-T", "searxng",
             "sh", "-c",
             "umask 077; cat > /run/firecrawl-secrets/searxng_secret"
         )
         $searxExit = Invoke-DockerWithExactStdin -InputText $searxng -Arguments $searxArgs
-        if ($searxExit -ne 0) {
-            throw 'SearXNG runtime secret import failed.'
-        }
+        if ($searxExit -ne 0) { throw 'SearXNG runtime secret import failed.' }
     }
-    finally {
-        $postgres = $null
-        $searxng = $null
-    }
-
-    foreach ($service in @("api", "nuq-postgres")) {
-        & docker @compose exec -T $service sh -c 'test -s /run/firecrawl-secrets/postgres_password'
-        if ($LASTEXITCODE -ne 0) {
-            throw "PostgreSQL runtime secret verification failed for $service."
-        }
-    }
-
+    finally { $searxng = $null }
     & docker @compose exec -T searxng sh -c 'test -s /run/firecrawl-secrets/searxng_secret'
-    if ($LASTEXITCODE -ne 0) {
-        throw 'SearXNG runtime secret verification failed.'
+    if ($LASTEXITCODE -ne 0) { throw 'SearXNG runtime secret verification failed.' }
+}
+
+function Import-PostgresRuntimeSecret([string[]]$Services) {
+    $postgres = Get-DpapiSecretValue -Path $PostgresDpapiPath -Label "PostgreSQL"
+    try {
+        foreach ($service in $Services) {
+            $serviceId = (& docker @compose ps -q $service).Trim()
+            if (-not $serviceId) { throw "$service is not running; cannot restore PostgreSQL runtime secret." }
+            $secretArgs = $compose + @(
+                "exec", "-T", $service,
+                "sh", "-c",
+                "umask 077; cat > /run/firecrawl-secrets/postgres_password"
+            )
+            $secretExit = Invoke-DockerWithExactStdin -InputText $postgres -Arguments $secretArgs
+            if ($secretExit -ne 0) { throw "PostgreSQL runtime secret import failed for $service." }
+        }
     }
+    finally { $postgres = $null }
+    foreach ($service in $Services) {
+        & docker @compose exec -T $service sh -c 'test -s /run/firecrawl-secrets/postgres_password'
+        if ($LASTEXITCODE -ne 0) { throw "PostgreSQL runtime secret verification failed for $service." }
+    }
+}
+
+function Import-ServiceRuntimeSecrets {
+    Import-PostgresRuntimeSecret -Services @("api", "nuq-postgres")
+    Import-SearchRuntimeSecret
 }
 
 function Test-PostgresRuntimePassword {
@@ -507,6 +575,11 @@ function Import-PublicProxyRuntimeSecrets {
         throw 'playwright-public-proxy-service is not running.'
     }
 
+    $camofoxId = (& docker @compose ps -q camofox-research-proxy).Trim()
+    if ($LASTEXITCODE -ne 0 -or -not $camofoxId) {
+        throw 'camofox-research-proxy is not running.'
+    }
+
     $values = Get-PublicProxyRuntimeValues
     try {
         foreach ($entry in $values.GetEnumerator()) {
@@ -520,6 +593,18 @@ function Import-PublicProxyRuntimeSecrets {
                 throw "Public proxy runtime secret import failed for $($entry.Key)."
             }
         }
+        # Docker restarts clear the tmpfs; Compose post_start is not a recovery mechanism.
+        foreach ($key in @('proxy_username', 'proxy_password')) {
+            $args = $compose + @(
+                "exec", "-T", "camofox-research-proxy",
+                "sh", "-ec",
+                "umask 077; cat > /run/firecrawl-proxy-secrets/$key.tmp; test -s /run/firecrawl-proxy-secrets/$key.tmp; mv -f /run/firecrawl-proxy-secrets/$key.tmp /run/firecrawl-proxy-secrets/$key"
+            )
+            $exitCode = Invoke-DockerWithExactStdin -InputText ([string]$values[$key]) -Arguments $args
+            if ($exitCode -ne 0) {
+                throw "Camofox proxy runtime secret import failed for $key."
+            }
+        }
     }
     finally {
         foreach ($key in @($values.Keys)) { $values[$key] = $null }
@@ -527,6 +612,8 @@ function Import-PublicProxyRuntimeSecrets {
 
     & docker @compose exec -T playwright-public-proxy-service sh -c 'test -s /run/firecrawl-secrets/proxy_server && test -s /run/firecrawl-secrets/proxy_username && test -s /run/firecrawl-secrets/proxy_password'
     if ($LASTEXITCODE -ne 0) { throw 'Public proxy runtime secret verification failed.' }
+    & docker @compose exec -T camofox-research-proxy sh -c 'test -s /run/camofox-research-secrets/access_key && test -s /run/firecrawl-proxy-secrets/proxy_username && test -s /run/firecrawl-proxy-secrets/proxy_password'
+    if ($LASTEXITCODE -ne 0) { throw 'Camofox proxy runtime secret verification failed.' }
 }
 
 function Remove-PublicProxyInitContainer {
@@ -565,7 +652,7 @@ function Import-AvailableRuntimeSecrets {
     }
 }
 
-$composeActions = @("refresh-redis", "refresh-rabbitmq", "refresh-searxng", "refresh-search-proxy", "refresh-gateway", "refresh-playwright-router", "refresh-llm-proxy", "up", "redeploy", "build-mcp", "redeploy-mcp", "stage-api", "deploy-api", "maintain-stateless", "stage-playwright", "stage-browser", "stage-proxy", "deploy-playwright", "deploy-browser", "deploy-proxy", "down", "status", "logs", "recover", "repair-postgres-auth", "import-gemini", "migrate-nuq-postgres")
+$composeActions = @("refresh-redis", "refresh-rabbitmq", "refresh-searxng", "refresh-search-proxy", "refresh-gateway", "refresh-playwright-router", "refresh-llm-proxy", "refresh-camofox-research", "up", "redeploy", "build-mcp", "redeploy-mcp", "stage-api", "deploy-api", "maintain-stateless", "stage-playwright", "stage-browser", "stage-proxy", "deploy-playwright", "deploy-browser", "deploy-proxy", "down", "status", "logs", "recover", "repair-postgres-auth", "import-gemini", "migrate-nuq-postgres", "rust-deploy-document", "rust-deploy-api")
 $postgresSecretWasSet = Test-Path Env:FIRECRAWL_POSTGRES_PASSWORD_SECRET
 $postgresSecretOriginal = if ($postgresSecretWasSet) { $env:FIRECRAWL_POSTGRES_PASSWORD_SECRET } else { $null }
 $searxngSecretWasSet = Test-Path Env:FIRECRAWL_SEARXNG_SECRET_SECRET
@@ -579,10 +666,10 @@ $proxyPasswordOriginal = if ($proxyPasswordWasSet) { $env:FIRECRAWL_PUBLIC_PROXY
 $playwrightUrlWasSet = Test-Path Env:PLAYWRIGHT_MICROSERVICE_URL
 $playwrightUrlOriginal = if ($playwrightUrlWasSet) { $env:PLAYWRIGHT_MICROSERVICE_URL } else { $null }
 try {
-    if ($Action -in $composeActions) {
+    if ($TransitionAction -or $Action -in $composeActions) {
         # Only the public proxy deployment needs the existing DPAPI-backed
         # post_start hook; preserve all other reviewed secret boundaries.
-        if ($Action -in @("deploy-proxy", "deploy-api", "refresh-searxng") -or $Action -eq "migrate-nuq-postgres" -or
+        if ($TransitionAction -or $Action -in @("deploy-proxy", "deploy-api", "refresh-searxng", "refresh-camofox-research") -or $Action -eq "migrate-nuq-postgres" -or
             ($Action -eq "maintain-stateless" -and $Service -in @("api", "playwright-public-proxy-service"))) {
             Set-RuntimeHookSecrets -UseRealSecrets $true
         } else {
@@ -642,27 +729,53 @@ function Assert-StatefulComposeDataSafety {
 }
 
 switch ($Action) {
+    'rust-promote' {
+        Assert-UpstreamFirecrawlPin
+        Invoke-RustPromotion -LegacyCompose $compose -ProjectRoot $root -Revision $AcceptedRevision -ApiDigest $ApiDigest -DocumentDigest $DocumentDigest -McpDigest $McpDigest
+    }
+    'rust-rollback' {
+        Assert-UpstreamFirecrawlPin
+        Invoke-RustRollback -LegacyCompose $compose -ProjectRoot $root
+    }
+    'rust-deploy-document' {
+        if (-not $RustMode) { throw 'Active Rust is required to update the PDF service.' }
+        Assert-UpstreamFirecrawlPin
+        . (Join-Path $root 'research\rust-transition.ps1')
+        Invoke-RustRuntimeUpdate -ComposeArguments $compose -ProjectRoot $root -Service pdf-ocr -Revision $AcceptedRevision -Digest $DocumentDigest
+    }
+    'rust-deploy-api' {
+        if (-not $RustMode) { throw 'Active Rust is required to update the Rust API.' }
+        Assert-UpstreamFirecrawlPin
+        . (Join-Path $root 'research\rust-transition.ps1')
+        Invoke-RustRuntimeUpdate -ComposeArguments $compose -ProjectRoot $root -Service api -Revision $AcceptedRevision -Digest $ApiDigest
+    }
+    'refresh-camofox-research' {
+        Assert-UpstreamFirecrawlPin
+        if (-not $PublicProxyConfigured) { throw 'Camofox public proxy profile is not enabled.' }
+        if (-not $env:SOURCE_REVISION -or $env:SOURCE_REVISION -cnotmatch '^[0-9a-f]{40}$') { throw 'A clean Firecrawl checkout is required.' }
+        Invoke-FirecrawlCamofoxRefresh -ComposeArguments $compose -ReviewedDigest $CamofoxDigest -AllowMissingRollback:$AllowMissingCamofoxRollback
+    }
     'refresh-playwright-router' {
         Assert-UpstreamFirecrawlPin
         if (-not $PublicProxyConfigured) { throw 'Playwright proxy profile is not enabled.' }
-        Invoke-FirecrawlNodeRuntimeRefresh -Service 'playwright-router' -ComposeArguments $compose -ProjectRoot $root
+        Invoke-FirecrawlNodeRuntimeRefresh -Service 'playwright-router' -ComposeArguments $compose -ProjectRoot $root -RustMode:$RustMode
     }
     'refresh-llm-proxy' {
         Assert-UpstreamFirecrawlPin
-        Invoke-FirecrawlNodeRuntimeRefresh -Service 'llm-proxy' -ComposeArguments $compose -ProjectRoot $root
+        Invoke-FirecrawlNodeRuntimeRefresh -Service 'llm-proxy' -ComposeArguments $compose -ProjectRoot $root -RustMode:$RustMode
     }
     'refresh-gateway' {
         if (-not $public) { throw 'Public Firecrawl gateway is not configured.' }
         Assert-UpstreamFirecrawlPin
-        Invoke-FirecrawlPublicGatewayRefresh -ComposeArguments $compose -ProjectRoot $root
+        Invoke-FirecrawlPublicGatewayRefresh -ComposeArguments $compose -ProjectRoot $root -RustMode:$RustMode
     }
     'refresh-search-proxy' {
         Assert-UpstreamFirecrawlPin
-        Invoke-FirecrawlNodeHelperRefresh -Service 'searxng-proxy' -ComposeArguments $compose -ProjectRoot $root
+        Invoke-FirecrawlNodeHelperRefresh -Service 'searxng-proxy' -ComposeArguments $compose -ProjectRoot $root -RustMode:$RustMode
     }
     'refresh-searxng' {
         Assert-UpstreamFirecrawlPin
-        Invoke-FirecrawlSearchBackendRefresh -ComposeArguments $compose
+        Invoke-FirecrawlSearchBackendRefresh -ComposeArguments $compose -RustMode:$RustMode
     }
     'refresh-redis' {
         Assert-UpstreamFirecrawlPin
@@ -895,6 +1008,12 @@ switch ($Action) {
         docker @compose down
     }
     'recover' {
+        if ($RustMode) {
+            Import-SearchRuntimeSecret
+            Import-AvailableRuntimeSecrets
+            'Rust shared runtime secrets: restored'
+            break
+        }
         Import-ServiceRuntimeSecrets
         Import-AvailableRuntimeSecrets
         if (-not (Test-PostgresRuntimePassword)) {
@@ -1024,4 +1143,8 @@ finally {
     )) {
         Restore-OptionalEnvironmentVariable -Name ([string]$item.Name) -WasSet ([bool]$item.WasSet) -Value $item.Value
     }
+}
+
+} finally {
+    if ($null -ne $ActionLock) { $ActionLock.Dispose() }
 }
