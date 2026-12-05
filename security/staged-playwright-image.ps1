@@ -123,7 +123,8 @@ function Invoke-PlaywrightStage {
             Invoke-PublicProxySmokeTest
         }
         Remove-Item -LiteralPath $ReceiptPath -Force
-        "PLAYWRIGHT_DEPLOYED $Service $CandidateId rollback=$RollbackTag"
+        $Retention = Release-FirecrawlRollbackImage -RollbackTag $RollbackTag -RollbackId $RunningId
+        "PLAYWRIGHT_DEPLOYED $Service $CandidateId rollback=$Retention"
     } catch {
         $Reason = $_.Exception.Message
         if ($Changed) {

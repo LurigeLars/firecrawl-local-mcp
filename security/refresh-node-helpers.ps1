@@ -4,13 +4,13 @@ function Invoke-FirecrawlNodeHelperRefresh {
     param(
         [Parameter(Mandatory)][ValidateSet('searxng-proxy')][string]$Service,
         [Parameter(Mandatory)][string[]]$ComposeArguments,
-        [Parameter(Mandatory)][string]$ProjectRoot
+        [Parameter(Mandatory)][string]$ProjectRoot,
+        [switch]$RustMode
     )
     $Container = 'firecrawl-searxng-proxy-1'
     $TargetImage = 'firecrawl-searxng-proxy:local'
     $Required = [ordered]@{}
-    foreach ($Name in @('firecrawl-api-1','firecrawl-redis-1','firecrawl-rabbitmq-1',
-                        'firecrawl-nuq-postgres-1','firecrawl-searxng-1','firecrawl-gateway-1')) {
+    foreach ($Name in (@('firecrawl-api-1','firecrawl-searxng-1','firecrawl-gateway-1') + @(Get-FirecrawlQueueGuardContainers -RustMode:$RustMode))) {
         $Id = (& docker inspect --format '{{.Id}}' $Name)
         if ($LASTEXITCODE -ne 0 -or [string]$Id -notmatch '^[a-f0-9]{64}$') {
             throw "Unrelated container unavailable: $Name"
@@ -19,6 +19,7 @@ function Invoke-FirecrawlNodeHelperRefresh {
     }
     $BaselineId = Get-FirecrawlRunningImage -Container $Container
     $null = Get-FirecrawlPinnedNodeVersion -Dockerfile (Join-Path $ProjectRoot 'security\Dockerfile.searxng-proxy')
+    $Rollback = Save-FirecrawlRollbackImage -Container $Container -BaselineId $BaselineId -Repository 'firecrawl-searxng-proxy' -AllowMissing
     # Build stages only; the old container stays online until scan passes.
     & docker @ComposeArguments build $Service
     if ($LASTEXITCODE -ne 0) { throw 'SearXNG proxy build failed; old runtime remains active.' }
@@ -34,7 +35,7 @@ function Invoke-FirecrawlNodeHelperRefresh {
     if ($LASTEXITCODE -ne 0 -or [string]$AfterScan -cne [string]$CandidateId) {
         throw 'SearXNG proxy image identity changed after security scan.'
     }
-    $Rollback = Save-FirecrawlRollbackImage -Container $Container -BaselineId $BaselineId -Repository 'firecrawl-searxng-proxy'
+    Assert-FirecrawlRollbackImage -Container $Container -BaselineId $BaselineId -RollbackTag $Rollback -RollbackId $BaselineId
     & docker @ComposeArguments up -d --no-deps --no-build --force-recreate $Service
     if ($LASTEXITCODE -ne 0) { throw 'Scoped SearXNG proxy deployment failed.' }
     $Actual = (& docker inspect --format '{{.Image}}' $Container)
@@ -55,5 +56,6 @@ function Invoke-FirecrawlNodeHelperRefresh {
             throw "Unrelated container was recreated: $Name"
         }
     }
-    "SEARCH_PROXY_REFRESH_OK image=$CandidateId rollback=$Rollback internal_http=200 unrelated_container_ids_unchanged=true"
+    $Retention = Release-FirecrawlRollbackImage -RollbackTag $Rollback -RollbackId $BaselineId
+    "SEARCH_PROXY_REFRESH_OK image=$CandidateId rollback=$Retention internal_http=200 unrelated_container_ids_unchanged=true"
 }

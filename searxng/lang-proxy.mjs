@@ -1,10 +1,11 @@
 // Small proxy between Firecrawl and SearXNG. Node standard library only.
 //
-// Engine and language routing (tests 2026-09-16, 7 mixed Swedish/English queries per combination):
-// - Google and Startpage are on topic with language=all, but return UK junk (trustpilot, pinterest, ebay.co.uk)
-//   with en-GB and fail some English queries with sv-SE.
-// - Bing returns unrelated pages for en/en-US, is mostly on topic with en-GB (but still junk for e.g.
-//   "nvidia earnings date"), and with all/sv-SE matches only part of the query (python.org for "python asyncio tutorial").
+// Engine and language routing (tests 2026-11-30, mixed Swedish/English queries):
+// - Google CSE is on topic with language=all (137 of 140 hits). Google itself often answers 403 from this home IP.
+// - Brave is on topic but rate-limited after about one search, so it is only the fallback. No hits beats junk:
+//   Firecrawl then tries DuckDuckGo.
+// - Not used: Bing (no hits or unrelated pages with en-GB, mostly off topic in English otherwise) and Startpage
+//   (inactive in SearXNG since it requires a captcha). SearXNG silently ignores an engine name it does not know.
 // Firecrawl sends one language (default "en") for all engines, so this proxy asks PRIMARY_ENGINES with PRIMARY_LANG
 // first and only adds FALLBACK_ENGINES with FALLBACK_LANG when that gives fewer than MIN_RESULTS hits
 // (Google is regularly suspended for CAPTCHAs from this home IP).
@@ -20,10 +21,10 @@ import { pathToFileURL } from 'node:url';
 
 const UPSTREAM = new URL(process.env.UPSTREAM ?? 'http://searxng:8080');
 const PORT = Number(process.env.PORT ?? 8081);
-const PRIMARY_ENGINES = process.env.PRIMARY_ENGINES ?? 'google,startpage';
+const PRIMARY_ENGINES = process.env.PRIMARY_ENGINES ?? 'google,google cse';
 const PRIMARY_LANG = process.env.PRIMARY_LANG ?? 'all';
-const FALLBACK_ENGINES = process.env.FALLBACK_ENGINES ?? 'bing';
-const FALLBACK_LANG = process.env.FALLBACK_LANG ?? 'en-GB';
+const FALLBACK_ENGINES = process.env.FALLBACK_ENGINES ?? 'brave';
+const FALLBACK_LANG = process.env.FALLBACK_LANG ?? 'all';
 const MIN_RESULTS = Number(process.env.MIN_RESULTS ?? 5);
 // Languages that mean "Firecrawl default, no real preference"; anything else is passed through as asked.
 const DEFAULT_LANGS = new Set(['', 'en', 'en-us', 'auto']);
