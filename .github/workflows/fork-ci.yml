@@ -140,10 +140,12 @@ jobs:
           docker run --rm --entrypoint node firecrawl-mcp-runtime:review --input-type=module -e '
             import assert from "node:assert/strict";
             import * as sdk from "firecrawl";
+            import { McpServer } from "@modelcontextprotocol/server";
             import { z } from "zod";
             import { z as z3 } from "zod/v3";
             import { zodToJsonSchema } from "zod-to-json-schema";
             assert.ok(Object.keys(sdk).length > 0, "Firecrawl SDK must load");
+            assert.equal(typeof McpServer, "function", "MCP server SDK must load");
             const convertedV4 = z.toJSONSchema(z.object({ url: z.string() }), { target: "draft-07" });
             assert.equal(convertedV4.properties?.url?.type, "string", "Firecrawl SDK Zod v4 conversion path");
             const convertedV3 = zodToJsonSchema(z3.object({ url: z3.string() }));
@@ -226,10 +228,12 @@ jobs:
           docker run --rm --entrypoint node firecrawl-mcp-runtime:review --input-type=module -e '
             import assert from "node:assert/strict";
             import * as sdk from "firecrawl";
+            import { McpServer } from "@modelcontextprotocol/server";
             import { z } from "zod";
             import { z as z3 } from "zod/v3";
             import { zodToJsonSchema } from "zod-to-json-schema";
             assert.ok(Object.keys(sdk).length > 0, "Firecrawl SDK must load");
+            assert.equal(typeof McpServer, "function", "MCP server SDK must load");
             const convertedV4 = z.toJSONSchema(z.object({ url: z.string() }), { target: "draft-07" });
             assert.equal(convertedV4.properties?.url?.type, "string", "Firecrawl SDK Zod v4 conversion path");
             const convertedV3 = zodToJsonSchema(z3.object({ url: z3.string() }));
