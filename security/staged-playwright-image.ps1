@@ -47,14 +47,43 @@ function Invoke-PlaywrightStage {
             throw 'Rollback tag preservation failed.'
         }
         try {
-            # Build only one Playwright image. Never run compose up here.
-            # --no-cache: a cached `apt-get upgrade` layer would silently skip new Debian security fixes.
-            $null = Invoke-McpDocker -Arguments (@($ComposeArguments) + @('build','--no-cache',$Service)) -TimeoutSeconds 1500
+            # All three services build the same Dockerfile and context. A fresh build of identical
+            # sources made by a sibling within $FreshHours is reused, so the services share one
+            # image (~1.8 GB) instead of three unrelated --no-cache copies (~5.3 GB).
+            $FreshHours = 6
+            $FreshPath = Join-Path $Folder 'playwright-fresh-build.json'
+            $Candidate = $null
+            if (Test-Path -LiteralPath $FreshPath -PathType Leaf) {
+                $Fresh = Get-Content -LiteralPath $FreshPath -Raw | ConvertFrom-Json
+                $FreshAge = [DateTimeOffset]::UtcNow - [DateTimeOffset]::Parse([string]$Fresh.built_utc)
+                $Reuse = $FreshAge.TotalSeconds -ge 0 -and $FreshAge.TotalHours -le $FreshHours -and
+                    [string]$Fresh.image_id -cmatch '^sha256:[0-9a-f]{64}$' -and
+                    @($Ids -split '[\r\n]+') -ccontains [string]$Fresh.image_id
+                foreach ($Name in $Hashes.Keys) {
+                    $Property = $Fresh.source_hashes.PSObject.Properties[$Name]
+                    if ($null -eq $Property -or [string]$Property.Value -cne [string]$Hashes[$Name]) { $Reuse = $false }
+                }
+                if ($Reuse) {
+                    $null = Invoke-McpDocker -Arguments @('image','tag',[string]$Fresh.image_id,$ImageTag)
+                    $Candidate = [string]$Fresh.image_id
+                }
+            }
+            if (-not $Candidate) {
+                # Build only one Playwright image. Never run compose up here.
+                # --no-cache: a cached `apt-get upgrade` layer would silently skip new Debian security fixes.
+                $null = Invoke-McpDocker -Arguments (@($ComposeArguments) + @('build','--no-cache',$Service)) -TimeoutSeconds 1500
+            }
+            $Built = -not $Candidate
             $Candidate = Invoke-McpDocker -Arguments @('image','inspect','--format','{{.Id}}',$ImageTag)
             if ($Candidate -cnotmatch '^sha256:[0-9a-f]{64}$') { throw 'Invalid Playwright candidate image ID.' }
             $null = Invoke-McpDocker -Arguments @('scout','cves','--only-severity','critical,high','--only-fixed','--exit-code',('local://' + $ImageTag)) -TimeoutSeconds 900
             if ((Invoke-McpDocker -Arguments @('image','inspect','--format','{{.Id}}',$ImageTag)) -cne $Candidate) {
                 throw 'Candidate changed during CVE scan.'
+            }
+            if ($Built) {
+                $FreshRecord = [ordered]@{ image_id=$Candidate; source_hashes=$Hashes; built_utc=[DateTimeOffset]::UtcNow.ToString('o') }
+                [IO.File]::WriteAllText($FreshPath + '.tmp',($FreshRecord | ConvertTo-Json -Depth 9),[Text.UTF8Encoding]::new($false))
+                Move-Item -LiteralPath ($FreshPath + '.tmp') -Destination $FreshPath -Force
             }
             $Receipt = [ordered]@{
                 schema_version=1; service=$Service; image_id=$Candidate; rollback_id=$RunningId
@@ -124,6 +153,16 @@ function Invoke-PlaywrightStage {
         }
         Remove-Item -LiteralPath $ReceiptPath -Force
         $Retention = Release-FirecrawlRollbackImage -RollbackTag $RollbackTag -RollbackId $RunningId
+        # A shared old image stays retained while a sibling still runs it; the last service to move
+        # off it releases the siblings' finished rollback tags too (never one with a pending stage).
+        foreach ($Sibling in @('playwright-service','browser-session-service','playwright-public-proxy-service')) {
+            $SiblingTag = 'firecrawl-' + $Sibling + ':rollback-' + $RunningId.Substring(7,12)
+            $SiblingPending = Join-Path $Folder ('playwright-' + $Sibling + '-stage.json')
+            if ($Sibling -cne $Service -and -not (Test-Path -LiteralPath $SiblingPending -PathType Leaf) -and
+                (Invoke-McpDocker -Arguments @('image','ls','--quiet',$SiblingTag))) {
+                $null = Release-FirecrawlRollbackImage -RollbackTag $SiblingTag -RollbackId $RunningId
+            }
+        }
         "PLAYWRIGHT_DEPLOYED $Service $CandidateId rollback=$Retention"
     } catch {
         $Reason = $_.Exception.Message
