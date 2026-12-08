@@ -1167,6 +1167,10 @@ mod tests {
         // Only the synthetic loopback test may use AllowPrivate.
         let app=Router::new()
             .route("/page",get(||async{axum::response::Html("<html><body><p>Native HTML fixture 42.</p></body></html>")}))
+            .route("/heading",get(||async{axum::response::Html(format!(
+                "<html><head><script src=\"metadata.js\"></script></head><body><main><h1>Report title</h1><p>{}</p></main></body></html>",
+                "Complete article paragraph. ".repeat(900)
+            ))}))
             .route("/tags",get(||async{axum::response::Html("<html><body><article><p>Included fixture 42</p><p class=\"ads\">Omit this ad</p></article><aside>Omit sidebar</aside></body></html>")}))
             .route("/negotiated",get(|headers:HeaderMap|async move{
                 if headers["accept"].to_str().unwrap().contains("text/markdown"){
@@ -1176,7 +1180,7 @@ mod tests {
             .route("/pdf",get(||async{([("content-type","application/pdf")],"%PDF-invalid-fixture")}))
             .route("/mislabelled",get(||async{([("content-type","text/html")],"%PDF-invalid-fixture")}))
             .route("/redirect",get(||async{axum::response::Redirect::temporary("/pdf")}))
-            .route("/shell",get(||async{axum::response::Html("<html><body><div id=\"root\">Loading...</div><script src=\"app.js\"></script></body></html>")}))
+            .route("/shell",get(||async{axum::response::Html("<html><body><div id=\"root\"><h1>Loading...</h1></div><script src=\"app.js\"></script></body></html>")}))
             .route("/challenge",get(||async{(StatusCode::FORBIDDEN,axum::response::Html("<html><body><p>Verify you are human</p></body></html>"))}))
             .route("/rate-limit",get(||async{(StatusCode::TOO_MANY_REQUESTS,axum::response::Html("<html><body><p>Verify you are human</p></body></html>"))}));
         let (base,task)=spawn(app).await;
@@ -1194,6 +1198,11 @@ mod tests {
         let md=filtered["markdown"].as_str().unwrap();
         assert!(md.contains("Included fixture 42"));
         assert!(!md.contains("Omit this ad")&&!md.contains("Omit sidebar"));
+        let headings=ScrapeOptions{include_tags:vec!["h1".into()],..Default::default()};
+        let heading=engine.scrape(&format!("{base}/heading"),&headings).await.unwrap();
+        assert_eq!(heading["markdown"].as_str().unwrap().trim(),"# Report title");
+        let err=engine.scrape(&format!("{base}/shell"),&headings).await.unwrap_err();
+        assert_eq!(err.code,"BROWSER_RENDER_REQUIRED");
         for path in ["/shell","/challenge"]{
             let err=engine.scrape(&format!("{base}{path}"),&opts).await.unwrap_err();
             assert_eq!(err.code,"BROWSER_RENDER_REQUIRED");
