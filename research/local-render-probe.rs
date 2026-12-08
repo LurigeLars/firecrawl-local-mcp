@@ -123,19 +123,27 @@ async fn render_checked_at(endpoint:&str,req:Request,budget:Duration,mut formats
     // HTML. Raw HTML is only kept internally unless the caller requested it.
     let added_raw=automatic&&!formats.contains(&Format::RawHtml);
     if added_raw{formats.push(Format::RawHtml);}
-    let (mut data,mut metadata,markdown)=tokio::task::spawn_blocking(move||
-        process_html(rendered.content,&landed,&opts,&formats))
-        .await.map_err(|_|"HTML conversion failed")?.map_err(|_|"HTML conversion failed")?;
-    if markdown.trim().is_empty() || cloud::looks_like_bot_check(&markdown){
-        return Err("empty or blocked rendered content");
-    }
-    if automatic{
-        let raw=data.get("rawHtml").and_then(Value::as_str).ok_or("missing rendered HTML")?;
-        if needs_browser(raw,&markdown)||looks_like_nav_only_shell(raw,&markdown){
-            return Err("rendered content still appears incomplete");
+    let (mut data,mut metadata)=tokio::task::spawn_blocking(move||{
+        let (mut data,metadata,markdown)=process_html(rendered.content,&landed,&opts,&formats)
+            .map_err(|_|"HTML conversion failed")?;
+        if markdown.trim().is_empty() || cloud::looks_like_bot_check(&markdown){
+            return Err("empty or blocked rendered content");
         }
-        if added_raw{data.remove("rawHtml");}
-    }
+        if automatic{
+            let raw=data.get("rawHtml").and_then(Value::as_str).ok_or("missing rendered HTML")?;
+            let appears_incomplete=|md:&str|needs_browser(raw,md)||looks_like_nav_only_shell(raw,md);
+            if appears_incomplete(&markdown){
+                let Some(full_page_opts)=opts.unfiltered_for_render_check() else {
+                    return Err("rendered content still appears incomplete");
+                };
+                let (_,_,full_page_markdown)=process_html(raw.to_owned(),&landed,&full_page_opts,&[Format::Markdown])
+                    .map_err(|_|"HTML conversion failed")?;
+                if appears_incomplete(&full_page_markdown){return Err("rendered content still appears incomplete");}
+            }
+            if added_raw{data.remove("rawHtml");}
+        }
+        Ok((data,metadata))
+    }).await.map_err(|_|"HTML conversion failed")??;
     metadata.insert("url".into(),json!(url));
     metadata.insert("sourceURL".into(),json!(target.as_str()));
     metadata.insert("statusCode".into(),json!(status));
@@ -232,19 +240,30 @@ mod tests {
 
     #[tokio::test]
     async fn automatic_render_preserves_formats_and_rejects_remaining_shell() {
-        for (html,success) in [
-            ("<html><body><p>Stock report 421.5 million barrels</p></body></html>",true),
-            ("<html><body><div id=\"root\">Loading...</div><script src=\"app.js\"></script></body></html>",false)
+        let full_page=format!("<html><head><script src=\"metadata.js\"></script></head><body><h1>Report title</h1><p>{}</p></body></html>",
+            "Complete article paragraph. ".repeat(900));
+        let shell="<html><body><div id=\"root\"><h1>Loading...</h1></div><script src=\"app.js\"></script></body></html>";
+        for (html,headings_only,expected) in [
+            ("<html><body><p>Stock report 421.5 million barrels</p></body></html>",false,Some("421.5")),
+            (shell,false,None),
+            (full_page.as_str(),true,Some("# Report title")),
+            (shell,true,None)
         ]{
-            let router=Router::new().route("/scrape",post(move||async move{Json(json!({
-                "content":html,"pageStatusCode":200,"contentType":"text/html","url":TARGET
-            }))}));
+            let html=html.to_owned();
+            let router=Router::new().route("/scrape",post(move||{
+                let html=html.clone();
+                async move{Json(json!({"content":html,"pageStatusCode":200,"contentType":"text/html","url":TARGET}))}
+            }));
             let (url,task)=spawn(router).await;
-            let result=render_auto_at(&url,req(),Duration::from_secs(3),vec![Format::Markdown]).await;
+            let mut request=req();
+            if headings_only{request.include_tags=vec!["h1".into()];}
+            let result=render_auto_at(&url,request,Duration::from_secs(3),vec![Format::Markdown]).await;
             task.abort();
-            if success{
+            if let Some(expected)=expected{
                 let doc=result.unwrap();
-                assert!(doc["data"]["markdown"].as_str().unwrap().contains("421.5"));
+                let md=doc["data"]["markdown"].as_str().unwrap();
+                assert!(md.contains(expected));
+                if headings_only{assert_eq!(md.trim(),expected);}
                 assert!(doc["data"].get("rawHtml").is_none());
             }else{assert_eq!(result.unwrap_err(),"rendered content still appears incomplete");}
         }
