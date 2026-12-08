@@ -18,6 +18,7 @@ updates:
     directories:
       - "/"
       - "/security"
+      - "/research"
     multi-ecosystem-group: weekly-dependencies
     patterns: ["*"]
     ignore:
@@ -51,6 +52,21 @@ updates:
     ignore:
       - dependency-name: "node"
         update-types: ["version-update:semver-major"]
+    groups:
+      security-minor-patch:
+        applies-to: "security-updates"
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+
+  # The production Rust API and PDF images are built from
+  # research/Dockerfile.rust-table-ci (see fc.ps1). Its research/job-store crate
+  # is not listed under cargo: it is locked through job-store-lock.patch into
+  # the pinned upstream Cargo.lock, which a standalone Cargo bump would break.
+  # Upstream Firecrawl releases are tracked by upstream-firecrawl-watch.yml.
+  - package-ecosystem: "docker"
+    directory: "/research"
+    multi-ecosystem-group: weekly-dependencies
+    patterns: ["*"]
     groups:
       security-minor-patch:
         applies-to: "security-updates"

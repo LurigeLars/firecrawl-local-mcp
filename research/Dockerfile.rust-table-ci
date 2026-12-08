@@ -1,5 +1,5 @@
 # Research-only CI build; no production services or credentials.
-FROM rust@sha256:1f65e0abcce9b449f9533df5994f2a62391059196c481a09b8e1b522dd6d75af AS prepared
+FROM rust:1.100.0-trixie@sha256:1f65e0abcce9b449f9533df5994f2a62391059196c481a09b8e1b522dd6d75af AS prepared
 WORKDIR /src
 RUN git init && git fetch --depth 1 https://github.com/firecrawl/firecrawl.git 283bc7c662cf7b14801eb8b6f82b1b26533d8008 \
     && git checkout --detach FETCH_HEAD \
@@ -30,7 +30,7 @@ RUN cargo test --locked --jobs 2 --lib markdown::tests \
     && cargo test --locked --jobs 2 --bin local-search-probe --bin local-model-probe --bin local-render-probe --bin composed-api-test --bin pdf-ocr-worker --bin pdf-ocr-service \
     && cargo test --locked --jobs 2 --lib serve::candidate_api \
     && cargo build --locked --jobs 2 --bin table-fixture-probe --bin pdf-page-probe --bin candidate-main --bin pdf-ocr-worker --bin pdf-ocr-service
-FROM debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS table-test
+FROM debian:13.8-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS table-test
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libstdc++6 \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /src/apps/local/target/debug/table-fixture-probe /usr/local/bin/table-fixture-probe
