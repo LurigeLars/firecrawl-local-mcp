@@ -165,3 +165,26 @@ test('local clients call the loopback service route and get its tool result unch
   assert.equal(refused.isError, true);
   assert.match(refused.content[0].text, /Private or local/);
 });
+
+test('a 503 or 410 while Camoufox restarts its browser gets one retry in a fresh session', async t => {
+  const old = globalThis.fetch, posts = [], deletes = [];
+  t.after(() => { globalThis.fetch = old; });
+  let failures = 1;
+  globalThis.fetch = async (url, opts) => {
+    if (opts.method === 'POST') {
+      posts.push(JSON.parse(opts.body).userId);
+      if (failures-- > 0) return new Response('{"error":"browser closed"}', { status: 503 });
+      return new Response(JSON.stringify({ tabId: 'tab_abc', httpStatus: 200 }), { status: 200 });
+    }
+    if (opts.method === 'DELETE') { deletes.push(String(url)); return new Response('{}', { status: 200 }); }
+    return new Response(JSON.stringify({ snapshot: 'A complete public page with main content.' }), { status: 200 });
+  };
+  const p = JSON.parse((await callCamofoxTool({ url: 'https://example.com' }, setup)).content[0].text);
+  assert.equal(p.snapshot, 'A complete public page with main content.');
+  assert.equal(posts.length, 2);
+  assert.notEqual(posts[0], posts[1]);
+  assert.equal(deletes.length, 2);
+  failures = 5;
+  const r = await callCamofoxTool({ url: 'https://example.com' }, setup);
+  assert.equal(r.isError, true);
+});

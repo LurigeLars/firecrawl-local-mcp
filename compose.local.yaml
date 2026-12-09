@@ -180,7 +180,9 @@ services:
     shm_size: 768m
     cpus: 2.0
     mem_limit: 2g
-    pids_limit: 256
+    # Firefox threads count as pids: two heavy 5e.tools renders reached 256 and crashed the browser for good.
+    # A 12-read burst peaked at 452.
+    pids_limit: 1024
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     restart: unless-stopped
@@ -253,7 +255,7 @@ services:
     shm_size: 768m
     cpus: 2.0
     mem_limit: 2g
-    pids_limit: 256
+    pids_limit: 1024 # same reason as camofox-research
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     restart: unless-stopped
