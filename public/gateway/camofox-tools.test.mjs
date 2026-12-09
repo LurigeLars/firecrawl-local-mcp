@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CAMOFOX_TOOL_DEFINITION, appendCamofoxTool, callCamofoxTool } from './camofox-tools.mjs';
+import { CAMOFOX_TOOL_DEFINITION, appendCamofoxTool, callCamofoxTool, callCamofoxToolViaService } from './camofox-tools.mjs';
 
 function stub(t, directStatus, directText, proxyText = null) {
   const old = globalThis.fetch, requests = [];
@@ -87,4 +87,81 @@ test('refuses untrusted upstreams before sending the bearer token', async t => {
     assert.equal(result.isError, true);
   }
   assert.equal(calls.length, 0);
+});
+
+// Mirrors camofox-browser lib/snapshot.js windowSnapshot (80,000-char window, 5,000-char tail).
+function camofoxWindow(yaml, offset) {
+  const total = yaml.length;
+  if (total <= 80000) return { snapshot: yaml, truncated: false, totalChars: total };
+  const budget = 80000 - 5000 - 200, start = Math.min(Math.max(0, offset), total - 5000);
+  const hasMore = start + budget < total - 5000;
+  return { snapshot: yaml.slice(start, start + budget) + (hasMore ? '\n[... truncated ...]\n' : '\n') + yaml.slice(-5000),
+    truncated: true, totalChars: total, hasMore, nextOffset: hasMore ? start + budget : null };
+}
+function windowedStub(t, page) {
+  const old = globalThis.fetch;
+  t.after(() => { globalThis.fetch = old; });
+  globalThis.fetch = async (url, opts) => {
+    if (opts.method === 'POST') return new Response(JSON.stringify({ tabId: 'tab_abc', httpStatus: 200 }), { status: 200 });
+    if (opts.method === 'DELETE') return new Response('{}', { status: 200 });
+    return new Response(JSON.stringify(camofoxWindow(page, Number(new URL(url).searchParams.get('offset')) || 0)), { status: 200 });
+  };
+}
+async function readAll(url, maxChars) {
+  let text = '', offset = 0, calls = 0;
+  while (offset !== null && calls++ < 200) {
+    const p = JSON.parse((await callCamofoxTool({ url, maxChars, offset }, setup)).content[0].text);
+    assert.equal(p.offset, offset);
+    text += p.snapshot;
+    assert.equal(p.truncated, p.nextOffset !== null);
+    offset = p.nextOffset;
+  }
+  return text;
+}
+
+test('offset pages through a long page without gaps, overlaps, the repeated tail or element refs', async t => {
+  const page = Array.from({ length: 30000 }, (_, i) => `- link "${i.toString(36)}" [e${i}]:\n`).join('');
+  const expected = page.replace(/ \[e\d+\]/g, '');
+  assert.ok(page.length > 3 * 80000);
+  windowedStub(t, page);
+  assert.equal(await readAll('https://5e.tools/adventure.html#kftgv,1', 30000), expected);
+  assert.equal(await readAll('https://5e.tools/adventure.html#kftgv,1', 7000), expected);
+});
+
+test('an unexpected Camoufox window size fails closed instead of returning wrong text', async t => {
+  const old = globalThis.fetch;
+  t.after(() => { globalThis.fetch = old; });
+  globalThis.fetch = async (url, opts) => {
+    if (opts.method === 'POST') return new Response(JSON.stringify({ tabId: 'tab_abc', httpStatus: 200 }), { status: 200 });
+    if (opts.method === 'DELETE') return new Response('{}', { status: 200 });
+    return new Response(JSON.stringify({ snapshot: 'x'.repeat(60000), truncated: true, totalChars: 200000, nextOffset: 50000 }), { status: 200 });
+  };
+  const r = await callCamofoxTool({ url: 'https://example.com/long' }, setup);
+  assert.equal(r.isError, true);
+  assert.match(r.content[0].text, /unexpected/);
+});
+
+test('offset pages through a short page and past the end returns nothing more', async t => {
+  const page = 'Short public chapter text. '.repeat(200);
+  windowedStub(t, page);
+  assert.equal(await readAll('https://example.com/a', 1000), page);
+  const p = JSON.parse((await callCamofoxTool({ url: 'https://example.com/a', offset: page.length + 5 }, setup)).content[0].text);
+  assert.equal(p.snapshot, '');
+  assert.equal(p.nextOffset, null);
+});
+
+test('local clients call the loopback service route and get its tool result unchanged', async t => {
+  const old = globalThis.fetch, calls = [];
+  t.after(() => { globalThis.fetch = old; });
+  const served = { content: [{ type: 'text', text: '{"snapshot":"x","nextOffset":null}' }] };
+  globalThis.fetch = async (url, opts) => { calls.push({ url: String(url), body: JSON.parse(opts.body) });
+    return new Response(JSON.stringify(served), { status: 200 }); };
+  const r = await callCamofoxToolViaService('http://127.0.0.1:3010/', { url: 'https://5e.tools/a', offset: 30000, extra: 'dropped' });
+  assert.deepEqual(r, served);
+  assert.equal(calls[0].url, 'http://127.0.0.1:3010/camofox-read');
+  assert.deepEqual(calls[0].body, { url: 'https://5e.tools/a', offset: 30000 });
+  globalThis.fetch = async () => new Response('{"error":"Private or local network target"}', { status: 400 });
+  const refused = await callCamofoxToolViaService('http://127.0.0.1:3010', { url: 'http://10.0.0.1/' });
+  assert.equal(refused.isError, true);
+  assert.match(refused.content[0].text, /Private or local/);
 });
