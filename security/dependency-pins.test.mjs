@@ -25,7 +25,7 @@ test('public MCP allows only the Docker internal gateway hostname (no wildcard)'
 
 test('public gateway and MCP runtime strip unused vulnerable npm CLI and pin patched Alpine image', () => {
   assert.match(dockerfile, /^FROM node:26\.14\.0-alpine3\.23@sha256:b8c56f4bf34a261b6f580d6b0bc56cee3bd0271208a8457935d47d5778b411cc$/m);
-  assert.match(gatewayDockerfile, /^FROM node:26.13.1-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5$/m);
+  assert.match(gatewayDockerfile, /^FROM node:26\.14\.0-alpine3\.23@sha256:b8c56f4bf34a261b6f580d6b0bc56cee3bd0271208a8457935d47d5778b411cc$/m);
   for (const source of [dockerfile, gatewayDockerfile]) {
     assert.match(source, /apk upgrade --no-cache/);
     assert.match(source, /rm -rf \/usr\/local\/lib\/node_modules\/npm/);

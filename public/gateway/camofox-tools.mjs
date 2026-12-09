@@ -90,6 +90,16 @@ async function wholeSnapshot(base, key, snapshotPath, page, snapshot) {
   }
   return whole;
 }
+// Camofox restarts an idle browser under memory pressure; a read landing in that gap gets 410/503.
+// One retry in a fresh session (the failed one is already deleted).
+async function readWithRetry(base, key, target, maxChars, offset, wait = sleep) {
+  try { return await openAndRead(base, key, target, maxChars, offset, wait); }
+  catch (error) {
+    if (!/HTTP (410|503)$/.test(String(error?.message))) throw error;
+    await wait(2000);
+    return openAndRead(base, key, target, maxChars, offset, wait);
+  }
+}
 async function openAndRead(base, key, target, maxChars, offset, wait = sleep) {
   const userId = 'firecrawl-read-' + crypto.randomUUID();
   try {
@@ -157,12 +167,12 @@ export async function callCamofoxTool(args = {}, settings = {}) {
     return result({ error: 'isolated Camoufox research browser is not configured' }, true);
   }
   let directPage;
-  try { directPage = await openAndRead(direct, key, target, maxChars, offset, settings.wait); }
+  try { directPage = await readWithRetry(direct, key, target, maxChars, offset, settings.wait); }
   catch (error) { return result({ error: 'direct Camoufox unavailable: ' + cleanError(error) }, true); }
   if (!directPage.blocked || !hostAllowed(target.hostname, hosts))
     return result({ ...directPage, engine: 'camofox-direct', proxyAttempted: false });
   try {
-    const proxyPage = await openAndRead(proxy, key, target, maxChars, offset, settings.wait);
+    const proxyPage = await readWithRetry(proxy, key, target, maxChars, offset, settings.wait);
     return result({ ...proxyPage, engine: 'camofox-webshare', proxyAttempted: true,
       directBlocked: true });
   } catch {
