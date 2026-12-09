@@ -17,6 +17,7 @@ import {
   rewriteResponse,
   rpcError as rpcErrorMsg,
   rpcToolError,
+  clientLabel,
 } from './policy.mjs';
 import { appendBrowserTools, callBrowserTool, isBrowserTool } from './browser-tools.mjs';
 import { appendCamofoxTool, callCamofoxTool, isCamofoxTool } from './camofox-tools.mjs';
@@ -102,6 +103,14 @@ async function verifyAccessJwt(token) {
 }
 function pathAllowed(url) {
   return (url ?? '').split('?')[0] === '/mcp';
+}
+// Logs each distinct client once, to see which client sends which protocol version.
+const seenClients = new Set();
+function logClient(msg, headers) {
+  const label = clientLabel(msg, headers);
+  if (!label || seenClients.has(label) || seenClients.size >= 200) return;
+  seenClients.add(label);
+  console.log(label);
 }
 const windows = new Map();
 function rateLimited(key) {
@@ -244,6 +253,7 @@ http
       } catch {
         return send(res, 400, 'invalid json');
       }
+      for (const m of msgs) logClient(m, req.headers);
       const usageCalls=msgs.filter(isUsageCall);
       if(usageCalls.length){
         const m=usageCalls[0];
