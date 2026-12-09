@@ -107,7 +107,8 @@ function pathAllowed(url) {
 // Logs each distinct client once, to see which client sends which protocol version.
 const seenClients = new Set();
 function logClient(msg, headers) {
-  const label = clientLabel(msg, headers);
+  // clientLabel already keeps printable ASCII only; the explicit newline strip marks the log sink as safe.
+  const label = clientLabel(msg, headers)?.replace(/[\r\n]/g, '');
   if (!label || seenClients.has(label) || seenClients.size >= 200) return;
   seenClients.add(label);
   console.log(label);
