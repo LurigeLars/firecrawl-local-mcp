@@ -18,7 +18,7 @@ test('one-service refreshes use the running image as baseline instead of hard-co
   assert.match(helper, /function Get-FirecrawlRunningImage/);
   assert.match(helper, /changed while its candidate was staged; deployment aborted/);
   assert.match(helper, /rollback-\$\(\$BaselineId\.Substring\(7, 12\)\)/);
-  assert.match(helper, /\^FROM node:\(\[0-9\]\+\[\.\]\[0-9\]\+\[\.\]\[0-9\]\+\)-alpine@sha256:\[a-f0-9\]\{64\}/);
+  assert.match(helper, /\^FROM node:\(\[0-9\]\+\[\.\]\[0-9\]\+\[\.\]\[0-9\]\+\)-alpine\(\?:\[0-9\]\+\[\.\]\[0-9\]\+\)\?@sha256:\[a-f0-9\]\{64\}/);
   for (const name of ['refresh-public-gateway', 'refresh-node-helpers', 'refresh-node-runtime', 'refresh-searxng', 'refresh-ephemeral']) {
     const source = readFileSync(new URL(`./${name}.ps1`, import.meta.url), 'utf8');
     assert.match(source, /Get-FirecrawlRunningImage -Container \$Container/, name);
