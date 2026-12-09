@@ -2,6 +2,8 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import { chromium } from 'playwright';
 import { publicUrlReason, redactUrl, sanitizeText } from './safety.mjs';
+// Same module as the public gateway; compose mounts it at this relative path inside the container.
+import { callCamofoxTool } from '../public/gateway/camofox-tools.mjs';
 
 const PORT = Number(process.env.PORT || 3010);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -370,6 +372,12 @@ async function routeRequest(req, res) {
   }
   if (req.method === 'GET' && path === '/sessions') {
     return writeJson(res, 200, { sessions: [...sessions.values()].map(publicSessionView) });
+  }
+  if (req.method === 'POST' && path === '/camofox-read') {
+    const body = await readJson(req);
+    const reason = await safeTargetReason(body.url);
+    if (reason) throw Object.assign(new Error(reason), { statusCode: 400 });
+    return writeJson(res, 200, await callCamofoxTool({ url: body.url, maxChars: body.maxChars, offset: body.offset }));
   }
   if (req.method === 'POST' && path === '/sessions') {
     const body = await readJson(req);

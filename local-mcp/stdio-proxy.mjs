@@ -14,6 +14,7 @@ import {
   parseAllowedTools, checkRequest, urlSafetyReason, wantsCompactResult, rememberCrawlRequest, rewriteResponse, rpcError, rpcToolError,
 } from '../public/gateway/policy.mjs';
 import { BROWSER_TOOL_NAMES, appendBrowserTools, callBrowserTool, isBrowserTool } from '../public/gateway/browser-tools.mjs';
+import { CAMOFOX_TOOL_DEFINITION, appendCamofoxTool, callCamofoxToolViaService, isCamofoxTool } from '../public/gateway/camofox-tools.mjs';
 
 // The delegated Node child receives an explicit credential, so this
 // branch cannot recursively delegate. No client registration changes.
@@ -33,7 +34,7 @@ const childEnv = candidateApiEnvironment(process.env, 'http://127.0.0.1:3002', '
 const { entry: mcpEntry } = ensureLockedRuntime(
   fileURLToPath(new URL('../public/', import.meta.url)), fileURLToPath(new URL('./.runtime/', import.meta.url)));
 
-const DEFAULT_LOCAL_TOOLS = `tool_usage,firecrawl_scrape,firecrawl_map,firecrawl_search,firecrawl_crawl,firecrawl_check_crawl_status,${BROWSER_TOOL_NAMES.join(',')}`;
+const DEFAULT_LOCAL_TOOLS = `tool_usage,firecrawl_scrape,firecrawl_map,firecrawl_search,firecrawl_crawl,firecrawl_check_crawl_status,${BROWSER_TOOL_NAMES.join(',')},${CAMOFOX_TOOL_DEFINITION.name}`;
 const allowedTools = parseAllowedTools(process.env.ALLOWED_TOOLS ?? DEFAULT_LOCAL_TOOLS);
 const usageStore=createToolUsageStore({root:process.env.FIRECRAWL_TOOL_USAGE_DIR,enabled:process.env.FIRECRAWL_MCP_TOOL_USAGE!=='off'&&!process.env.NODE_TEST_CONTEXT});
 for(const name of allowedTools)usageStore.register(name);
@@ -63,16 +64,20 @@ async function handleClientLine(line) {
     usage.expire();
     return toClient(usageResult(m,usageStore,'local_stdio_proxy'));
   }
-  const browserCalls = messages.filter(m => m?.method === 'tools/call' && isBrowserTool(m.params?.name));
+  const browserCalls = messages.filter(m => m?.method === 'tools/call' && (isBrowserTool(m.params?.name) || isCamofoxTool(m.params?.name)));
   if (browserCalls.length) {
     if (messages.length !== 1) return toClient(rpcError(browserCalls[0]?.id, 'Browser tools cannot be batched with other JSON-RPC messages.'));
     const m = browserCalls[0];
     const verdict = checkRequest(m, allowedTools);
     if (verdict.error) return toClient(rpcError(m.id, verdict.error));
     if (verdict.toolError) return toClient(rpcToolError(m.id, verdict.toolError));
+    const urlCheck = isCamofoxTool(m.params?.name) ? await urlSafetyReason(m.params) : null;
+    if (urlCheck) return toClient(rpcToolError(m.id, urlCheck));
     usage.start(m);
     try{
-      const result=await callBrowserTool(browserServiceUrl,m.params?.name,m.params?.arguments??{});
+      const result=isCamofoxTool(m.params?.name)
+        ? await callCamofoxToolViaService(browserServiceUrl,m.params?.arguments??{})
+        : await callBrowserTool(browserServiceUrl,m.params?.name,m.params?.arguments??{});
       const response={jsonrpc:'2.0',id:m.id??null,result};
       usage.observe(response);return toClient(response);
     }catch(e){usage.observe({id:m.id,error:true});throw e;}
@@ -106,7 +111,7 @@ readline.createInterface({ input: child.stdout }).on('line', line => {
   try { msg = JSON.parse(line); } catch { process.stdout.write(line + '\n'); return; }
   const out = [msg].flat().map(m => {
     usage.observe(m);
-    const rewritten = appendUsageTool(appendBrowserTools(rewriteResponse(m, ctx), allowedTools),allowedTools);
+    const rewritten = appendUsageTool(appendCamofoxTool(appendBrowserTools(rewriteResponse(m, ctx), allowedTools), allowedTools),allowedTools);
     if (m?.id !== undefined && (m.result !== undefined || m.error !== undefined)) compactIds.delete(m.id);
     return rewritten;
   });

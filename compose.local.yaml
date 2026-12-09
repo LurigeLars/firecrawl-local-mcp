@@ -104,6 +104,10 @@ services:
     command: ["node", "local-browser/service.mjs"]
     volumes:
       - ../browser:/usr/src/app/local-browser:ro
+      # firecrawl_camofox_read for local clients: the shared read module and the isolated sidecars' bearer key.
+      # The key never leaves Docker; the host only reaches the narrow /camofox-read route on loopback.
+      - ../public/gateway/camofox-tools.mjs:/usr/src/app/public/gateway/camofox-tools.mjs:ro
+      - camofox-research-secrets:/run/camofox-research-secrets:ro
     ports:
       - "127.0.0.1:${BROWSER_SESSION_HOST_PORT:-3010}:3010"
     networks: [browser_runtime]
