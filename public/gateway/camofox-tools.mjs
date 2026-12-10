@@ -5,12 +5,13 @@ import crypto from 'node:crypto';
 
 export const CAMOFOX_TOOL_DEFINITION = {
   name: 'firecrawl_camofox_read',
-  description: 'Read a public webpage through a dedicated isolated Camoufox browser. Tries direct first, with an optional allowlisted rotating-Webshare fallback on verified block/challenge pages. Read-only, no credentials, browser interactions or persistent sessions.',
+  description: 'Read a public webpage through a dedicated isolated Camoufox browser. Tries direct first, with an optional allowlisted rotating-Webshare fallback on verified block/challenge pages. Read-only, no credentials, browser interactions or persistent sessions. Long pages: when nextOffset is not null, call again with offset=nextOffset to read on. Each call renders the page afresh; element refs are stripped so offsets stay nearly stable (a few chars can differ between renders).',
   inputSchema: {
     type: 'object', additionalProperties: false,
     properties: {
       url: { type: 'string', minLength: 8, maxLength: 8192 },
       maxChars: { type: 'integer', minimum: 1000, maximum: 30000, default: 12000 },
+      offset: { type: 'integer', minimum: 0, maximum: 10000000, default: 0 },
     },
     required: ['url'],
   },
@@ -69,23 +70,59 @@ async function call(base, key, method, path, body, timeout = 20000) {
   if (text.length > 200000) throw new Error('Camoufox response is too large');
   return text ? JSON.parse(text) : {};
 }
-async function openAndRead(base, key, target, maxChars, wait = sleep) {
+// Camofox serves a snapshot over 80,000 chars as windows of 74,800 chars from an offset (clamped to
+// total - 5,000) plus the page's last 5,000 chars (camofox-browser lib/snapshot.js).
+const CAMOFOX_WINDOW_CHARS = 74800;
+const CAMOFOX_TAIL_CHARS = 5000;
+const MAX_PAGE_CHARS = 1500000;
+async function wholeSnapshot(base, key, snapshotPath, page, snapshot) {
+  const total = Number.isInteger(page?.totalChars) ? page.totalChars : snapshot.length;
+  if (page?.truncated !== true) return snapshot;
+  if (page.nextOffset !== CAMOFOX_WINDOW_CHARS || total > MAX_PAGE_CHARS)
+    throw new Error('Camoufox snapshot window is unexpected or the page is too large');
+  let whole = snapshot.slice(0, CAMOFOX_WINDOW_CHARS);
+  while (whole.length < total) {
+    const windowed = await call(base, key, 'GET', snapshotPath + '&offset=' + whole.length, undefined, 12000);
+    const from = whole.length - Math.min(whole.length, total - CAMOFOX_TAIL_CHARS);
+    const piece = String(windowed?.snapshot || '').slice(from, from + Math.min(CAMOFOX_WINDOW_CHARS, total - whole.length));
+    if (!piece) throw new Error('Camoufox returned an empty snapshot window');
+    whole += piece;
+  }
+  return whole;
+}
+// Camofox restarts an idle browser under memory pressure; a read landing in that gap gets 410/503.
+// One retry in a fresh session (the failed one is already deleted).
+async function readWithRetry(base, key, target, maxChars, offset, wait = sleep) {
+  try { return await openAndRead(base, key, target, maxChars, offset, wait); }
+  catch (error) {
+    if (!/HTTP (410|503)$/.test(String(error?.message))) throw error;
+    await wait(2000);
+    return openAndRead(base, key, target, maxChars, offset, wait);
+  }
+}
+async function openAndRead(base, key, target, maxChars, offset, wait = sleep) {
   const userId = 'firecrawl-read-' + crypto.randomUUID();
   try {
     const tab = await call(base, key, 'POST', '/tabs', { userId, sessionKey: 'one-shot', url: target.href, trace: false }, 35000);
     if (!tab?.tabId || !/^[a-zA-Z0-9_-]{1,160}$/.test(String(tab.tabId))) throw new Error('Camoufox did not return a valid tabId');
-    const tabId = encodeURIComponent(tab.tabId);
-    let snapshot = '';
+    const snapshotPath = '/tabs/' + encodeURIComponent(tab.tabId) + '/snapshot?userId=' + encodeURIComponent(userId);
+    let page = {}, snapshot = '';
     for (let attempt = 0; attempt < 3; attempt++) {
       if (attempt) await wait(1500);
-      const page = await call(base, key, 'GET', '/tabs/' + tabId + '/snapshot?userId=' + encodeURIComponent(userId), undefined, 12000);
+      page = await call(base, key, 'GET', snapshotPath, undefined, 12000);
       snapshot = String(page?.snapshot || page?.text || '');
       if (snapshot.length > 30 && !isChallenge(snapshot, tab.httpStatus, target)) break;
     }
+    // Element refs ([e12]) vary between renders and would move offsets; a read-only tool has no use for them.
+    const whole = (await wholeSnapshot(base, key, snapshotPath, page, snapshot)).replace(/ \[e\d+\]/g, '');
+    const total = whole.length;
+    const text = whole.slice(offset, offset + maxChars);
+    const end = offset + text.length;
     return {
       url: target.href, targetStatus: Number(tab.httpStatus) || null,
-      snapshot: snapshot.slice(0, maxChars),
-      truncated: snapshot.length > maxChars,
+      snapshot: text, offset, totalChars: total,
+      nextOffset: end < total ? end : null,
+      truncated: end < total,
       blocked: isChallenge(snapshot, tab.httpStatus, target),
     };
   } finally {
@@ -93,10 +130,27 @@ async function openAndRead(base, key, target, maxChars, wait = sleep) {
   }
 }
 
+// Local clients have no route to the sidecars; the loopback browser-session-service holds the key and calls them.
+export async function callCamofoxToolViaService(baseUrl, args = {}) {
+  try {
+    const response = await fetch(String(baseUrl || '').replace(/\/+$/, '') + '/camofox-read', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ url: args.url, maxChars: args.maxChars, offset: args.offset }),
+      signal: AbortSignal.timeout(200000), // direct plus proxy attempt, each up to ~90 s
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) return result({ error: cleanError(payload?.error || 'browser service HTTP ' + response.status) }, true);
+    return Array.isArray(payload?.content) ? payload : result({ error: 'invalid Camoufox read response' }, true);
+  } catch (error) {
+    return result({ error: 'Camoufox read unavailable: ' + cleanError(error) }, true);
+  }
+}
+
 export async function callCamofoxTool(args = {}, settings = {}) {
   let target;
   try { target = safeUrl(args.url); } catch { return result({ error: 'invalid public URL' }, true); }
   const maxChars = Math.min(30000, Math.max(1000, Number.isInteger(args.maxChars) ? args.maxChars : 12000));
+  const offset = Math.min(10000000, Math.max(0, Number.isInteger(args.offset) ? args.offset : 0));
   let direct, proxy;
   try {
     direct = trustedSidecarBase(settings.directUrl || process.env.CAMOFOX_RESEARCH_URL || 'http://camofox-research:9377', 'camofox-research');
@@ -113,12 +167,12 @@ export async function callCamofoxTool(args = {}, settings = {}) {
     return result({ error: 'isolated Camoufox research browser is not configured' }, true);
   }
   let directPage;
-  try { directPage = await openAndRead(direct, key, target, maxChars, settings.wait); }
+  try { directPage = await readWithRetry(direct, key, target, maxChars, offset, settings.wait); }
   catch (error) { return result({ error: 'direct Camoufox unavailable: ' + cleanError(error) }, true); }
   if (!directPage.blocked || !hostAllowed(target.hostname, hosts))
     return result({ ...directPage, engine: 'camofox-direct', proxyAttempted: false });
   try {
-    const proxyPage = await openAndRead(proxy, key, target, maxChars, settings.wait);
+    const proxyPage = await readWithRetry(proxy, key, target, maxChars, offset, settings.wait);
     return result({ ...proxyPage, engine: 'camofox-webshare', proxyAttempted: true,
       directBlocked: true });
   } catch {

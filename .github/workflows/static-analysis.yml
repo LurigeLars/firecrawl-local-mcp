@@ -55,7 +55,7 @@ jobs:
         run: /tmp/actionlint -color
 
       - name: Run Firecrawl gateway and browser policy tests
-        run: node --test public/gateway/policy-ssrf.test.mjs browser/safety.test.mjs browser/config.test.mjs public/gateway/browser-tools.test.mjs
+        run: node --test public/gateway/policy-ssrf.test.mjs public/gateway/client-label.test.mjs browser/safety.test.mjs browser/config.test.mjs public/gateway/browser-tools.test.mjs
 
       - name: Enforce immutable action pins
         shell: bash

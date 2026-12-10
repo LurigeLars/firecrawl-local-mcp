@@ -401,3 +401,16 @@ export function checkRequest(msg, allowedTools) {
 
 export const rpcError = (id, message) => ({ jsonrpc: '2.0', id: id ?? null, error: { code: -32601, message } });
 export const rpcToolError = (id, message) => ({ jsonrpc: '2.0', id: id ?? null, result: { content: [{ type: 'text', text: message }], isError: true } });
+
+// One log label per MCP client: name/version from 2025 initialize clientInfo or the 2026-07-28
+// _meta envelope, the negotiated protocol version, and the User-Agent. Client-supplied text, so
+// it is reduced to printable ASCII and capped before it reaches the log.
+const clean = (value, max) => String(value ?? '').replace(/[^\x20-\x7e]/g, '').slice(0, max).trim();
+export function clientLabel(msg, headers = {}) {
+  const meta = msg?.params?._meta ?? {},
+    info = msg?.params?.clientInfo ?? meta['io.modelcontextprotocol/clientInfo'] ?? {},
+    protocol = headers['mcp-protocol-version'] ?? msg?.params?.protocolVersion ?? meta['io.modelcontextprotocol/protocolVersion'];
+  const name = clean(info.name, 60), version = clean(info.version, 30), ua = clean(headers['user-agent'], 120);
+  if (!name && !ua) return null;
+  return `client=${name || '-'}${version ? `/${version}` : ''} protocol=${clean(protocol, 20) || '-'} ua=${ua || '-'}`;
+}

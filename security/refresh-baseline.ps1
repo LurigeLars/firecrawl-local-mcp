@@ -42,7 +42,7 @@ function Save-FirecrawlRollbackImage {
 function Get-FirecrawlPinnedNodeVersion {
     param([Parameter(Mandatory)][string]$Dockerfile)
     $Source = Get-Content -LiteralPath $Dockerfile -Raw
-    $Pin = [regex]::Match($Source, '(?m)^FROM node:([0-9]+[.][0-9]+[.][0-9]+)-alpine@sha256:[a-f0-9]{64}\s*$')
+    $Pin = [regex]::Match($Source, '(?m)^FROM node:([0-9]+[.][0-9]+[.][0-9]+)-alpine(?:[0-9]+[.][0-9]+)?@sha256:[a-f0-9]{64}\s*$')
     if (-not $Pin.Success -or $Source -notmatch 'rm -rf /usr/local/lib/node_modules/npm') {
         throw "$Dockerfile is not a digest-pinned, npm-free Node Alpine image."
     }
