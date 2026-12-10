@@ -9,7 +9,7 @@ RUN corepack enable && corepack prepare pnpm@11.4.0 --activate
 
 # Build Go shared library
 # TEMPORARY LOCAL SECURITY HOTFIX.
-# Based on reviewed upstream API v2.11.793, preserving current fork's pinned runtime base.
+# Based on reviewed upstream API v2.11.938, preserving current fork's pinned runtime base.
 # Remove once upstream satisfies firecrawl-local-mcp issue #66 promotion gates.
 FROM golang:1.27.4@sha256:6c84d962396dfb090cedb41e7ec9e9f979888641bb159a317a2bcb11c4f99bd5 AS go-build
 # The pinned builder is build-time only; install the patched Go compiler from
@@ -86,7 +86,7 @@ RUN --mount=type=cache,id=pnpm,target=/pnpm/store \
 
 COPY . .
 
-# Pin enforcement: upstream v2.11.793 already carries the patched Node
+# Pin enforcement: upstream v2.11.938 already carries the patched Node
 # overrides. Do not re-insert obsolete dependency overrides or downgrade undici.
 # The frozen lock install above must resolve exactly the reviewed upstream set.
 RUN set -eu; \
