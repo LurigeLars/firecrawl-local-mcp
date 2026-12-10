@@ -6,8 +6,10 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
-  issues: write
+  contents: write # push the deps/firecrawl-<tag> candidate branch (never main)
+  pull-requests: write # open it as a draft PR
+  issues: write # fallback signal when the PR cannot be opened
+  actions: write # dispatch checks: GITHUB_TOKEN-created PRs do not trigger them
 
 jobs:
   watch:
@@ -16,7 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - name: Check reviewed upstream pin
+      - name: Propose newer upstream tag as a draft PR
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: python scripts/check_firecrawl_upstream.py --sync-issue
+        run: python scripts/check_firecrawl_upstream.py --open-pr
