@@ -214,28 +214,27 @@ def dispatch_checks(repository: str, branch: str) -> None:
 def approve_pr_runs(repository: str, head_sha: str, *, attempts: int = 9) -> bool:
     """Approve the PR's own pull_request runs, which GitHub holds as
     action_required for PRs opened by GITHUB_TOKEN. The head holds only this
-    workflow's pin bump; the workflows themselves are unchanged from main."""
+    workflow's pin bump; the workflows themselves are unchanged from main.
+    Polls the whole window, because runs appear over several seconds."""
+    seen = False
     for _ in range(attempts):
         time.sleep(10)
         runs = github_json(
             f"/repos/{repository}/actions/runs?head_sha={head_sha}&event=pull_request&per_page=100"
         )["workflow_runs"]
-        pending = [run for run in runs if run.get("conclusion") == "action_required"]
-        if not pending:
-            if runs:
-                return True  # already running without approval
-            continue
-        try:
-            for run in pending:
+        seen = seen or bool(runs)
+        for run in runs:
+            if run.get("conclusion") != "action_required":
+                continue
+            try:
                 github_json(f"/repos/{repository}/actions/runs/{run['id']}/approve", method="POST", body={})
-        except urllib.error.HTTPError as exc:
-            print(f"::warning::Could not approve PR checks (HTTP {exc.code}); dispatching instead")
-            return False
-        print(f"Approved {len(pending)} pull_request runs")
-        return True
-    print("::warning::No pull_request runs appeared; dispatching checks instead")
-    return False
-
+            except urllib.error.HTTPError as exc:
+                print(f"::warning::Could not approve PR checks (HTTP {exc.code}); dispatching instead")
+                return False
+            print(f"Approved {run['name']}")
+    if not seen:
+        print("::warning::No pull_request runs appeared; dispatching checks instead")
+    return seen
 
 def pr_body(pin: dict, latest: str, sha: str, url: str, changed: list[str]) -> str:
     files = "\n".join(f"- `{rel}`" for rel in changed)
