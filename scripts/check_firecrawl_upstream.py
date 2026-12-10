@@ -18,6 +18,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -198,6 +199,44 @@ def open_bot_prs(repository: str) -> list[dict]:
     ]
 
 
+def dispatch_checks(repository: str, branch: str) -> None:
+    for workflow in CANDIDATE_CHECKS:
+        try:
+            github_json(
+                f"/repos/{repository}/actions/workflows/{workflow}/dispatches",
+                method="POST",
+                body={"ref": branch},
+            )
+        except urllib.error.HTTPError as exc:
+            print(f"::warning::Could not dispatch {workflow}: HTTP {exc.code}")
+
+
+def approve_pr_runs(repository: str, head_sha: str, *, attempts: int = 9) -> bool:
+    """Approve the PR's own pull_request runs, which GitHub holds as
+    action_required for PRs opened by GITHUB_TOKEN. The head holds only this
+    workflow's pin bump; the workflows themselves are unchanged from main."""
+    for _ in range(attempts):
+        time.sleep(10)
+        runs = github_json(
+            f"/repos/{repository}/actions/runs?head_sha={head_sha}&event=pull_request&per_page=100"
+        )["workflow_runs"]
+        pending = [run for run in runs if run.get("conclusion") == "action_required"]
+        if not pending:
+            if runs:
+                return True  # already running without approval
+            continue
+        try:
+            for run in pending:
+                github_json(f"/repos/{repository}/actions/runs/{run['id']}/approve", method="POST", body={})
+        except urllib.error.HTTPError as exc:
+            print(f"::warning::Could not approve PR checks (HTTP {exc.code}); dispatching instead")
+            return False
+        print(f"Approved {len(pending)} pull_request runs")
+        return True
+    print("::warning::No pull_request runs appeared; dispatching checks instead")
+    return False
+
+
 def pr_body(pin: dict, latest: str, sha: str, url: str, changed: list[str]) -> str:
     files = "\n".join(f"- `{rel}`" for rel in changed)
     return (
@@ -211,9 +250,10 @@ def pr_body(pin: dict, latest: str, sha: str, url: str, changed: list[str]) -> s
         "Draft and never merged automatically: this brings in new external code. "
         "Promotion still needs review of the upstream changes, the candidate image scan, "
         "and the opt-in `rust-browser-integration` label run before any merge or deployment.\n\n"
-        f"Checks dispatched on this branch (GITHUB_TOKEN PRs do not trigger them): "
+        "GitHub holds pull_request checks of GITHUB_TOKEN PRs for approval; the "
+        "watch approves them (or dispatches "
         + ", ".join(f"`{name}`" for name in CANDIDATE_CHECKS)
-        + "."
+        + " when it cannot)."
     )
 
 
@@ -247,15 +287,7 @@ def open_pr(repository: str, pin: dict, latest: str, sha: str, url: str) -> int:
     git("commit", "-m", f"deps: candidate upstream Firecrawl {latest}")
     git("push", "--force", "origin", f"HEAD:refs/heads/{branch}")
 
-    for workflow in CANDIDATE_CHECKS:
-        try:
-            github_json(
-                f"/repos/{repository}/actions/workflows/{workflow}/dispatches",
-                method="POST",
-                body={"ref": branch},
-            )
-        except urllib.error.HTTPError as exc:
-            print(f"::warning::Could not dispatch {workflow}: HTTP {exc.code}")
+    head_sha = git("rev-parse", "HEAD")
 
     base = github_json(f"/repos/{repository}")["default_branch"]
     try:
@@ -271,6 +303,7 @@ def open_pr(repository: str, pin: dict, latest: str, sha: str, url: str) -> int:
             },
         )
     except urllib.error.HTTPError as exc:
+        dispatch_checks(repository, branch)
         compare = f"https://github.com/{repository}/compare/{base}...{branch}"
         sync_issue(
             repository,
@@ -287,6 +320,8 @@ def open_pr(repository: str, pin: dict, latest: str, sha: str, url: str) -> int:
         )
         return 1
     print(f"Opened {pr['html_url']}")
+    if not approve_pr_runs(repository, head_sha):
+        dispatch_checks(repository, branch)
     close_issue_for_pr(repository, pr["html_url"])
     return 0
 
