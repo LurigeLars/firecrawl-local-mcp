@@ -26,18 +26,12 @@ jobs:
       - name: Build pinned production browser and router
         run: |
           set -euo pipefail
-          python3 - <<'PY'
-          import json
-          pin=json.load(open("upstream/firecrawl.json",encoding="utf-8"))
-          assert pin["repository"]=="firecrawl/firecrawl"
-          assert pin["tag"]=="v2.11.793"
-          assert pin["commit"]=="7c16513e6ada9df5d9a6cfa6a1a1cfda3c841f9d"
-          PY
+          eval "$(python3 scripts/check_firecrawl_upstream.py --print-pin-env)"
           work="$RUNNER_TEMP/firecrawl-browser"
           git init "$work"
-          git -C "$work" fetch --depth 1 https://github.com/firecrawl/firecrawl.git 7c16513e6ada9df5d9a6cfa6a1a1cfda3c841f9d
+          git -C "$work" fetch --depth 1 https://github.com/firecrawl/firecrawl.git "$FIRECRAWL_COMMIT"
           git -C "$work" checkout --detach FETCH_HEAD
-          test "$(git -C "$work" rev-parse HEAD)" = 7c16513e6ada9df5d9a6cfa6a1a1cfda3c841f9d
+          test "$(git -C "$work" rev-parse HEAD)" = "$FIRECRAWL_COMMIT"
           docker build --progress plain -f security/Dockerfile.playwright-security -t fc-browser-review:local "$work/apps/playwright-service-ts"
           docker build --progress plain -f security/Dockerfile.node-runtime -t fc-router-review:local security
       - name: Build isolated candidate test image
