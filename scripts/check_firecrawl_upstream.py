@@ -102,15 +102,20 @@ def latest_tag(repository: str) -> tuple[str, str, str]:
 
 
 def find_issue(repository: str) -> dict | None:
-    issues = github_json(f"/repos/{repository}/issues?state=all&per_page=100")
-    return next(
-        (
-            issue
-            for issue in issues
-            if "pull_request" not in issue and issue.get("title") == ISSUE_TITLE
-        ),
-        None,
-    )
+    # Oldest first and paged: the list also holds PRs, so one page of the
+    # newest items no longer reaches the long-lived watch issue.
+    page = 1
+    while True:
+        issues = github_json(
+            f"/repos/{repository}/issues?state=all&sort=created&direction=asc"
+            f"&per_page=100&page={page}"
+        )
+        for issue in issues:
+            if "pull_request" not in issue and issue.get("title") == ISSUE_TITLE:
+                return issue
+        if len(issues) < 100:
+            return None
+        page += 1
 
 
 def sync_issue(repository: str, *, current: str, latest: str, url: str, extra: str = "") -> None:
