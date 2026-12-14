@@ -107,8 +107,8 @@ test('firecrawl-mcp has one exact manifest version source and reproducible publi
 
 test('upstream Firecrawl pin is machine-readable and enforced before builds', () => {
   assert.equal(pin.repository, 'firecrawl/firecrawl');
-  assert.equal(pin.tag, 'v2.11.793');
-  assert.equal(pin.commit, '7c16513e6ada9df5d9a6cfa6a1a1cfda3c841f9d');
+  assert.equal(pin.tag, 'v2.11.948');
+  assert.equal(pin.commit, '97f726cb4723b3c6c4733a5e4d0763b5d24d7208');
   assert.match(pin.tag, /^v\d+\.\d+\.\d+$/);
   assert.match(pin.commit, /^[0-9a-f]{40}$/);
   assert.match(launcher, /upstream\\firecrawl\.json/);
